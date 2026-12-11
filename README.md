@@ -3,7 +3,8 @@
 </p>
 
 # Z Browser
-<img width="658" height="228" alt="image" src="https://github.com/user-attachments/assets/4eff1363-61b7-4eaf-96dc-a16b4db13583" />
+<img width="658" height="228" alt="image" src="https://github.com/user-attachments/assets/4eff1363-61b7-4eaf-96dc-a16b4db13583" /> <img width="1919" height="1079" alt="image" src="https://github.com/user-attachments/assets/2c6dec8d-d8d5-4fdb-b04f-0b7f3521a686" />
+
 
 **Минималистичный браузер для Windows · by ztdqe**
 
