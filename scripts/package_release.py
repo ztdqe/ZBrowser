@@ -23,7 +23,7 @@ def main():
     data=json.loads(subprocess.check_output(['cargo','metadata','--locked','--format-version','1','--filter-platform',TARGET],cwd=ROOT))
     resolved={n['id'] for n in data['resolve']['nodes']}; names=[]
     filename=f'ZBrowser-{version}-windows-x64.zip'; dest=out/filename
-    with zipfile.ZipFile(dest,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=7) as z:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
         z.write(exe,'Z Browser.exe')
         for n in ['QUICKSTART.txt','SECURITY.md','PRIVACY.md','LICENSE-NOTICE.md','RELEASE_NOTES.md']:
             z.write(ROOT/n,n)
