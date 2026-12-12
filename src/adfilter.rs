@@ -1,0 +1,15 @@
+//! Local filter engine. Lists are downloaded from their maintainers, never browsing URLs.
+use adblock::{Engine,request::Request};
+use std::{fs,io::Read,path::Path,time::{Duration,SystemTime}};
+const BASE:&str="||doubleclick.net^\n||googlesyndication.com^\n||googleadservices.com^\n||adnxs.com^\n||rubiconproject.com^\n||pubmatic.com^\n||openx.net^\n||criteo.com^\n||criteo.net^\n||adsrvr.org^\n||taboola.com^\n||outbrain.com^\n||advertising.com^\n||smartadserver.com^\n||adform.net^\n";
+const LISTS:[(&str,&str);3]=[("easylist.txt","https://easylist.to/easylist/easylist.txt"),("easyprivacy.txt","https://easylist.to/easylist/easyprivacy.txt"),("ruadlist.txt","https://easylist-downloads.adblockplus.org/advblock.txt")];
+const LIMIT:u64=16*1024*1024;
+pub fn engine(text:&str)->Engine {Engine::new_with_list_text(format!("{BASE}\n{text}"))}
+pub fn cached(root:&Path)->String{let mut all=String::new();for (name,_) in LISTS{let p=root.join("AdFilters").join(name);if fs::metadata(&p).map(|m|m.len()<=LIMIT).unwrap_or(false){if let Ok(t)=fs::read_to_string(p){all.push_str(&t);all.push('\n');}}}all}
+pub fn update(root:&Path)->(String,usize){let dir=root.join("AdFilters");let _=fs::create_dir_all(&dir);let agent=ureq::AgentBuilder::new().timeout(Duration::from_secs(30)).build();let mut count=0;for (name,url) in LISTS{let path=dir.join(name);if let Ok(m)=fs::metadata(&path){if m.modified().ok().and_then(|t|SystemTime::now().duration_since(t).ok()).map(|a|a<Duration::from_secs(86400)).unwrap_or(false){count+=1;continue}}
+    if let Ok(resp)=agent.get(url).call(){let mut s=String::new();if resp.into_reader().take(LIMIT+1).read_to_string(&mut s).is_ok()&&s.len()>=1024&&s.len() as u64<=LIMIT&&s.lines().take(10).any(|l|l.starts_with('!')||l.starts_with("[Adblock")){let tmp=dir.join(format!("{name}.{}.tmp",std::process::id()));if fs::write(&tmp,&s).and_then(|_|fs::rename(&tmp,&path)).is_ok(){count+=1;}else{let _=fs::remove_file(tmp);}}}}
+    (cached(root),count)
+}
+pub fn blocked(engine:&Engine,url:&str,source:&str,kind:&str,method:&str)->bool{Request::new(url,source,kind,method).map(|r|engine.check_network_request(&r).should_block()).unwrap_or(false)}
+pub fn selectors(engine:&Engine,url:&str,classes:Vec<String>,ids:Vec<String>)->Vec<String>{let resources=engine.url_cosmetic_resources(url);let mut out:Vec<String>=resources.hide_selectors.into_iter().collect();if !resources.generichide{out.extend(engine.hidden_class_id_selectors(classes,ids,&resources.exceptions));}out.sort();out.dedup();out.truncate(5000);out}
+#[cfg(test)]mod tests{use super::*;#[test]fn rules(){let e=engine("||ads.example.test^\n@@||ads.example.test/ok^\nexample.test##.sponsor\n##.generic-ad\n");assert!(blocked(&e,"https://ads.example.test/ad.js","https://example.test/","script","GET"));assert!(!blocked(&e,"https://ads.example.test/ok","https://example.test/","script","GET"));let s=selectors(&e,"https://example.test/",vec!["generic-ad".into()],vec![]);assert!(s.contains(&".sponsor".into()));assert!(s.contains(&".generic-ad".into()));}}

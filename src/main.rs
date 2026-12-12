@@ -4,6 +4,12 @@
 #[cfg(windows)]
 mod browser;
 #[cfg(windows)]
+mod adfilter;
+#[cfg(windows)]
+mod external_links;
+#[cfg(windows)]
+mod file_drag;
+#[cfg(windows)]
 mod extensions;
 #[cfg(windows)]
 mod transfer;
@@ -36,4 +42,4 @@ fn main() {
     }
 }
 #[cfg(not(windows))]
-fn main() { eprintln!("Z Browser 0.3.10 is intended for Windows x64."); }
+fn main() { eprintln!("Z Browser 0.3.11 is intended for Windows x64."); }

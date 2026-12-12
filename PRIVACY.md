@@ -7,3 +7,11 @@ Z Browser хранит настройки, историю, закладки, д�
 В исходниках приложения не обнаружен отдельный сервер аналитики Z Browser, но это не означает отсутствие сетевых запросов или диагностических данных самого WebView2 и сторонних сайтов. Инкогнито не скрывает IP и не гарантирует удаление всех данных на уровне ОС. Локальная блокировка не шифрует профиль. Синхронизация через собственный облачный сервер не реализована.
 
 Это техническое описание текущих исходников, не заключение о соблюдении требований законодательства о персональных данных.
+
+## Filter updates (0.3.11)
+
+When the ad blocker is enabled, the primary browser checks EasyList, EasyPrivacy and RU AdList from easylist.to and easylist-downloads.adblockplus.org. Only filter list URLs are requested; page URLs are matched locally. List caches and manually hidden selectors are stored in the local profile.
+
+## Microsoft Defender SmartScreen
+
+Z Browser использует Microsoft Defender SmartScreen в WebView2 и не отключает проверку репутации. SmartScreen может собирать и передавать сведения пользователя в Microsoft в соответствии с [заявлением о конфиденциальности Microsoft](https://privacy.microsoft.com/privacystatement) и [описанием конфиденциальности Microsoft Edge](https://learn.microsoft.com/en-us/microsoft-edge/privacy-whitepaper/). Подтверждение типа файла в Z касается только конкретной операции сохранения и не подтверждает безопасность файла.

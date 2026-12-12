@@ -6,7 +6,7 @@ fn reg(key:&str,name:Option<&str>,value:&str)->Result<(),String>{
     let o=c.args(["/t","REG_SZ","/d",value,"/f"]).output().map_err(|e|e.to_string())?;
     if !o.status.success(){return Err(format!("Не удалось зарегистрировать Z Browser: {}",o.status))}Ok(())
 }
-pub fn register_and_open()->Result<(),String>{
+fn register()->Result<(),String>{
     let exe=std::env::current_exe().map_err(|e|e.to_string())?;
     let exe=exe.to_str().ok_or("Некорректный путь EXE")?;
     let cmd=format!("\"{exe}\" \"%1\"");let ico=format!("\"{exe}\",0");
@@ -22,6 +22,13 @@ pub fn register_and_open()->Result<(),String>{
     reg(&cap,Some("ApplicationName"),"Z Browser")?;reg(&cap,Some("ApplicationDescription"),"Z Browser web browser")?;reg(&cap,Some("ApplicationIcon"),&ico)?;
     for proto in ["http","https"]{reg(&format!(r"{cap}\URLAssociations"),Some(proto),"ZBrowser.URL")?;}
     reg(r"HKCU\Software\RegisteredApplications",Some("Z Browser"),r"Software\Clients\StartMenuInternet\ZBrowser\Capabilities")?;
+    #[link(name="shell32")]extern "system"{fn SHChangeNotify(event:i32,flags:u32,a:*const std::ffi::c_void,b:*const std::ffi::c_void);}
+    unsafe{SHChangeNotify(0x08000000,0,std::ptr::null(),std::ptr::null());}
+    Ok(())
+}
+pub fn repair_if_registered(){let key=r"HKCU\Software\Classes\ZBrowser.URL\shell\open\command";if let Ok(out)=Command::new("reg.exe").creation_flags(0x08000000).args(["query",key,"/ve"]).output(){if out.status.success(){let _=register();}}}
+pub fn register_and_open()->Result<(),String>{
+    register()?;
     #[link(name="shell32")]extern "system"{fn ShellExecuteW(hwnd:isize,operation:*const u16,file:*const u16,parameters:*const u16,directory:*const u16,show:i32)->isize;}
     let wide=|s:&str|s.encode_utf16().chain(Some(0)).collect::<Vec<_>>();let op=wide("open");
     for uri in ["ms-settings:defaultapps?registeredAppUser=Z%20Browser","ms-settings:defaultapps"]{let u=wide(uri);let r=unsafe{ShellExecuteW(0,op.as_ptr(),u.as_ptr(),std::ptr::null(),std::ptr::null(),1)};if r>32{return Ok(())}}

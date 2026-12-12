@@ -24,13 +24,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           rustc --version
           cargo --version
-      - name: Resolve dependencies if lockfile is missing
+      - name: Verify dependency lockfile
         shell: pwsh
         run: |
-          if (!(Test-Path Cargo.lock)) {
+          if (-not (Test-Path Cargo.lock)) {
+            if ($env:GITHUB_REF -like 'refs/tags/*') { throw 'Commit Cargo.lock before creating a release tag.' }
             cargo generate-lockfile
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc > $null
+          if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock is stale. Run cargo generate-lockfile locally and commit the updated file.' }
       - name: Check source package
         run: python scripts/check_source.py
       - name: Windows unit tests
@@ -71,6 +74,7 @@ jobs:
           $version = [regex]::Match((Get-Content -Raw Cargo.toml), '(?m)^version\s*=\s*"([^"]+)"').Groups[1].Value
           $tag = $env:GITHUB_REF_NAME
           if ($tag -ne "v$version") { throw 'Tag must match Cargo.toml version.' }
-          $files = @(Get-ChildItem release-out -File | ForEach-Object { $_.FullName })
+          $files = @(Get-ChildItem release-out -File | Where-Object { $_.Name -like "*.zip" -or $_.Name -eq "SHA256SUMS.txt" } | ForEach-Object { $_.FullName })
+          if ($files.Count -ne 2) { throw "Expected release ZIP and SHA256SUMS.txt." }
           gh release create $tag @files --verify-tag --draft --prerelease --title "Z Browser $version Beta" --notes-file RELEASE_NOTES.md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,3 +1,27 @@
+# 0.3.11 Beta
+
+- Release candidate (revision 7): remove all explicit calls opening the WebView2 download panel; show an in-shell per-file type confirmation for HTTPS EXE/MSI/MSIX on runtimes supporting ICoreWebView2_26. Cancel abandoned confirmations; refresh pending state without opening native UI. Other native security warnings may remain. SmartScreen is not disabled.
+
+- Download revision 6: suppress the default progress dialog at download start, preserve explicit engine review, report an on-disk file separately from confirmed completion, and resume recoverable interrupted transfers through the runtime when permitted. Security blocks are not overridden.
+
+- Download revision 5: restore Z progress notifications and hide the native progress popup once during a normal transfer; preserve native file-type checks, expose an explicit per-file review action, and label completed installers with Install. Reported blocks are not bypassed.
+
+- Download revision 4: distinguish unconfirmed finalization, SmartScreen threat, policy blocks, security-check errors, and missing files; expose per-file native review while keeping protection enabled.
+
+- Download revision 3: keep WebView2 native safety prompts available, preserve its original destination where possible, track the source tab, anchor the native popup and notify controllers on window movement. Reflect native pause/resume and report when finalization is still pending. Keep the source tab alive during downloads.
+
+
+- Download fixes: opt-in/out native save picker (enabled once on upgrade), no forced 90-second cancellation, show finalization and runtime errors, stable download rows and scroll, access to the runtime download dialog.
+- External app URI callbacks (including GitHub Desktop) now reach WebView2’s native confirmation instead of being rejected by the navigation allowlist.
+
+- External URL mailbox for Windows launches; new tab in the main window.
+- Native page metadata and more compact tab strip.
+- Double-click downloads and native copy-only file drag.
+- adblock-rust, EasyList, EasyPrivacy, RU AdList, cosmetic rules and manual element picker.
+- Retain the ZIP timestamp fix.
+- Release hotfix: use `BlockerResult::should_block()` and link Windows Shell `ILClone` rather than `ILCloneFull`.
+- CI validates the existing Cargo.lock without silently updating it; tagged releases require a lockfile and publish only the portable ZIP and SHA-256 file.
+
 # Z Browser 0.3.10 Beta — релизная заставка
 
 - Раннее окно загрузки 320 × 320 по центру, оригинальный круглый Z, персональное приветствие, плавный индикатор без выдуманных процентов и переход к готовому интерфейсу.

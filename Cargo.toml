@@ -1,6 +1,6 @@
 [package]
 name = "z-browser"
-version = "0.3.10"
+version = "0.3.11"
 edition = "2021"
 
 [dependencies]
@@ -9,6 +9,7 @@ serde_json = "1"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+adblock = "=0.13.6"
 wry = "=0.58.2"
 tao = "=0.38.0"
 rusqlite = { version = "0.32.1", features = ["bundled"] }

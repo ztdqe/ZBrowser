@@ -35,5 +35,11 @@ def main():
             for i,script in enumerate(parser.scripts):
                 f=Path(td)/f'{p.stem}-{i}.js'; f.write_text(script,encoding='utf-8'); subprocess.run(['node','--check',str(f)],check=True)
         for p in (ROOT/'assets').glob('*.js'): subprocess.run(['node','--check',str(p)],check=True)
-    print('Source checks passed: modules, embedded assets, JS syntax, credential patterns.')
+    browser=(ROOT/'src/browser.rs').read_text('utf-8')
+    shell=(ROOT/'assets/shell.html').read_text('utf-8')
+    assert 'OpenDefaultDownloadDialog' not in browser, 'Do not open the native downloads pane from Z.'
+    assert 'SetHandled(true)' in browser and 'add_SaveFileSecurityCheckStarting' in browser
+    assert 'download_type_decision' in browser and 'download_type_decision' in shell
+    assert 'IsReputationCheckingRequired(false)' not in browser, 'Do not disable reputation checks.'
+    print('Source checks passed: modules, embedded assets, JS syntax, credential patterns, downloads UI policy.')
 if __name__=='__main__': main()

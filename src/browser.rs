@@ -26,14 +26,14 @@ const MAX_HISTORY: usize = 10000;
 pub(crate) struct Entry { pub title: String, pub url: String, #[serde(default)] pub folder: String, #[serde(default)] pub visited: u64, #[serde(default)] pub pinned: bool }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct AdSettings { enabled: bool, exceptions: Vec<String> }
-impl Default for AdSettings { fn default()->Self { Self{enabled:true,exceptions:Vec::new()} } }
+struct AdSettings { enabled: bool, exceptions: Vec<String>, custom:std::collections::HashMap<String,Vec<String>> }
+impl Default for AdSettings { fn default()->Self { Self{enabled:true,exceptions:Vec::new(),custom:Default::default()} } }
 fn default_shortcuts()->Vec<Entry>{[("YouTube","https://www.youtube.com/"),("Roblox","https://www.roblox.com/"),("GitHub","https://github.com/"),("Google","https://www.google.com/")].iter().map(|(title,url)|Entry{title:title.to_string(),url:url.to_string(),folder:String::new(),visited:0,pinned:false}).collect()}
 fn default_sidebar()->Vec<String>{["quick","bookmarks","history","ads","chat","private","lock_browser","donate","settings"].iter().map(|s|s.to_string()).collect()}
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-struct Profile { bookmarks: Vec<Entry>, history: Vec<Entry>, auto_sleep: bool, open_tabs: Vec<Entry>, shortcuts: Vec<Entry>, sidebar: Vec<String>, sidebar_hidden: bool, ad: AdSettings, tab_sounds: bool, auto_translate_sites: Vec<String>, theme: String, startup_animation: bool, password_save: bool, closed: Vec<Entry>, site_theme: String, #[serde(default)] theme_revision: u8, startup_minimized: bool, restore_session: bool, site_exceptions: Vec<String>, #[serde(default)] site_forced: Vec<String>, animations: String, display_name: String, avatar: String, provider: String, sound_pack: String, sound_volume: u8, #[serde(default)] sound_revision: u8, zoom: std::collections::HashMap<String,f64>, #[serde(default)] download_dir: String, ask_download: bool, downloads: Vec<DownloadRecord>, #[serde(default)] google_email: String, #[serde(default)] sidebar_revision: u8 }
-impl Default for Profile {fn default()->Self{Self{bookmarks:Vec::new(),history:Vec::new(),auto_sleep:false,open_tabs:Vec::new(),shortcuts:default_shortcuts(),sidebar:default_sidebar(),sidebar_hidden:false,ad:AdSettings::default(),tab_sounds:true,auto_translate_sites:Vec::new(),theme:"dark".into(),startup_animation:true,password_save:true,closed:Vec::new(),site_theme:"dark".into(),theme_revision:2,startup_minimized:false,restore_session:true,site_exceptions:Vec::new(),site_forced:Vec::new(),animations:"full".into(),display_name:String::new(),avatar:String::new(),provider:String::new(),sound_pack:"ceramic".into(),sound_volume:65,sound_revision:1,zoom:Default::default(),download_dir:String::new(),ask_download:false,downloads:Vec::new(),google_email:String::new(),sidebar_revision:0}}}
+struct Profile { bookmarks: Vec<Entry>, history: Vec<Entry>, auto_sleep: bool, open_tabs: Vec<Entry>, shortcuts: Vec<Entry>, sidebar: Vec<String>, sidebar_hidden: bool, ad: AdSettings, tab_sounds: bool, auto_translate_sites: Vec<String>, theme: String, startup_animation: bool, password_save: bool, closed: Vec<Entry>, site_theme: String, #[serde(default)] theme_revision: u8, startup_minimized: bool, restore_session: bool, site_exceptions: Vec<String>, #[serde(default)] site_forced: Vec<String>, animations: String, display_name: String, avatar: String, provider: String, sound_pack: String, sound_volume: u8, #[serde(default)] sound_revision: u8, zoom: std::collections::HashMap<String,f64>, #[serde(default)] download_dir: String, ask_download: bool, #[serde(default)] download_revision:u8, downloads: Vec<DownloadRecord>, #[serde(default)] google_email: String, #[serde(default)] sidebar_revision: u8 }
+impl Default for Profile {fn default()->Self{Self{bookmarks:Vec::new(),history:Vec::new(),auto_sleep:false,open_tabs:Vec::new(),shortcuts:default_shortcuts(),sidebar:default_sidebar(),sidebar_hidden:false,ad:AdSettings::default(),tab_sounds:true,auto_translate_sites:Vec::new(),theme:"dark".into(),startup_animation:true,password_save:true,closed:Vec::new(),site_theme:"dark".into(),theme_revision:2,startup_minimized:false,restore_session:true,site_exceptions:Vec::new(),site_forced:Vec::new(),animations:"full".into(),display_name:String::new(),avatar:String::new(),provider:String::new(),sound_pack:"ceramic".into(),sound_volume:65,sound_revision:1,zoom:Default::default(),download_dir:String::new(),ask_download:true,download_revision:1,downloads:Vec::new(),google_email:String::new(),sidebar_revision:0}}}
 fn now_ms()->u64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64}
 // Native WebView2 preference is independent of Chromium's optional auto-dark paint mode.
 #[derive(Clone,PartialEq,Eq)]
@@ -83,19 +83,19 @@ fn attach_page_theme(v:&WebView,policy:Rc<RefCell<ThemePolicy>>,url:&str){
 }
 fn host(url:&str)->String{Url::parse(url).ok().and_then(|u|u.host_str().map(|h|h.to_ascii_lowercase())).unwrap_or_default()}
 fn allowed_ad(a:&AdSettings,h:&str)->bool{a.enabled&&!a.exceptions.iter().any(|e|h==e||h.ends_with(&format!(".{e}")))}
-const AD_HOSTS:&[&str]=&["doubleclick.net","googlesyndication.com","googleadservices.com","adnxs.com","rubiconproject.com","pubmatic.com","openx.net","criteo.com","criteo.net","adsrvr.org","taboola.com","outbrain.com","advertising.com","smartadserver.com","adform.net"];
-fn attach_ad_filter(view:&WebView, settings:Rc<RefCell<AdSettings>>, site:Rc<RefCell<String>>, blocked:Rc<Cell<u64>>)->windows::core::Result<()> {
+type AdEngine=Rc<RefCell<adblock::Engine>>;
+fn attach_ad_filter(view:&WebView, settings:Rc<RefCell<AdSettings>>, site:Rc<RefCell<String>>, blocked:Rc<Cell<u64>>, engine:AdEngine)->windows::core::Result<()> {
     let web=view.webview();let env=view.environment();
     unsafe {
-        for domain in AD_HOSTS { for pattern in [format!("*://{domain}/*"),format!("*://*.{domain}/*")] {let wide:Vec<u16>=pattern.encode_utf16().chain(Some(0)).collect();web.AddWebResourceRequestedFilter(PCWSTR(wide.as_ptr()),COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;} }
+        web.AddWebResourceRequestedFilter(w!("*"),COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
         let handler=WebResourceRequestedEventHandler::create(Box::new(move |_,args| {
-            let Some(args)=args else{return Ok(())};
-            if !allowed_ad(&settings.borrow(),&site.borrow()){return Ok(())}
-            // Never intercept top-level documents, only requests to known ad networks.
+            let Some(args)=args else{return Ok(())};let source=site.borrow();
+            if !allowed_ad(&settings.borrow(),&host(&source)){return Ok(())}
             let mut context=COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;args.ResourceContext(&mut context)?;
             if context==COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT{return Ok(())}
-            let mut uri=PWSTR::null();args.Request()?.Uri(&mut uri)?;let url=take_pwstr(uri);let h=host(&url);
-            if !AD_HOSTS.iter().any(|d|h==*d||h.ends_with(&format!(".{d}"))){return Ok(())}
+            let kind=match context{COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE=>"image",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT=>"script",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET=>"stylesheet",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT=>"font",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA=>"media",COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST|COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH=>"xmlhttprequest",_=>"other"};
+            let req=args.Request()?;let mut uri=PWSTR::null();req.Uri(&mut uri)?;let url=take_pwstr(uri);if !web_url(&url){return Ok(())}let mut m=PWSTR::null();req.Method(&mut m)?;let method=take_pwstr(m);
+            if !crate::adfilter::blocked(&engine.borrow(),&url,&source,kind,&method){return Ok(())}
             let response=env.CreateWebResourceResponse(None::<&IStream>,204,w!("No Content"),w!("Cache-Control: no-store\r\n"))?;
             args.SetResponse(&response)?;blocked.set(blocked.get().saturating_add(1));Ok(())
         }));
@@ -105,27 +105,129 @@ fn attach_ad_filter(view:&WebView, settings:Rc<RefCell<AdSettings>>, site:Rc<Ref
 
 
 #[derive(Clone,Serialize,Deserialize)]
-struct DownloadRecord { id:u64, path:String, received:i64, total:i64, state:String, speed:f64, #[serde(skip)] source:String }
-struct ActiveDownload { record:DownloadRecord, op:ICoreWebView2DownloadOperation, updated:Instant, last_progress:Instant }
+struct DownloadRecord { id:u64, path:String, received:i64, total:i64, state:String, speed:f64, #[serde(default)] detail:String, #[serde(skip)] source:String }
+struct ActiveDownload { record:DownloadRecord, op:ICoreWebView2DownloadOperation, updated:Instant, owner:u64, finalizing_since:Option<Instant> }
+// The file may be present while reputation checks are pending, or left over from an earlier attempt.
+// This is information only, never an authorization to launch or mark the download complete.
+fn download_disk_note(record:&mut DownloadRecord){
+    if let Ok(m)=fs::metadata(&record.path){if m.is_file(){record.detail.push_str(&format!(" Файл на диске: {:.1} МБ (не подтверждён).",m.len() as f64/1048576.0));}}
+}
+fn download_resume_allowed(reason:COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON)->bool{
+    matches!(reason,COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED|COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_FAILED|COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_TIMEOUT|COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_DISCONNECTED|COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NETWORK_SERVER_DOWN|COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_TRANSIENT_ERROR)
+}
 fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain(Some(0)).collect()}
-fn attach_downloads(view:&WebView, live:Rc<RefCell<Vec<ActiveDownload>>>, settings:Rc<RefCell<(String,bool)>>, proxy:EventLoopProxy<Msg>)->windows::core::Result<()> {
+type DownloadDialogs=Rc<RefCell<std::collections::VecDeque<Box<dyn FnOnce(&Window)>>>>;
+// Each native download dialog belongs to a particular WebView, not the browser shell.
+fn configure_download_dialog(view:&WebView){
+    if let Ok(w)=view.webview().cast::<ICoreWebView2_9>(){unsafe{
+        let _=w.SetDefaultDownloadDialogCornerAlignment(COREWEBVIEW2_DEFAULT_DOWNLOAD_DIALOG_CORNER_ALIGNMENT_TOP_RIGHT);
+        let _=w.SetDefaultDownloadDialogMargin(windows::Win32::Foundation::POINT{x:12,y:12});
+        let _=view.controller().NotifyParentWindowPositionChanged();
+    }}
+}
+// Replace the runtime's file-type warning only for a specific user-approved save.
+// This is not a SmartScreen override. Real malware/policy/security failures are still terminal.
+struct DownloadTypeReview {
+    token:String, message:String, args:ICoreWebView2SaveFileSecurityCheckStartingEventArgs,
+    deferral:Option<ICoreWebView2Deferral>,
+}
+impl DownloadTypeReview {
+    fn finish(mut self, allow:bool) {
+        unsafe {
+            // Cancel was set before the deferral was queued. Only the exact affirmative
+            // answer to this review may replace the default file-type decision.
+            if allow && self.args.SetSuppressDefaultPolicy(true).is_ok() {
+                if self.args.SetCancelSave(false).is_err(){let _=self.args.SetCancelSave(true);}
+            }
+            if let Some(def)=self.deferral.take(){let _=def.Complete();}
+        }
+    }
+}
+impl Drop for DownloadTypeReview {
+    fn drop(&mut self) {
+        // Closing the window, locking the browser or abandoning a review is a denial.
+        if let Some(def)=self.deferral.take(){unsafe{let _=self.args.SetCancelSave(true);let _=def.Complete();}}
+    }
+}
+type DownloadTypeReviews=Rc<RefCell<std::collections::VecDeque<DownloadTypeReview>>>;
+fn attach_file_type_review(view:&WebView, reviews:DownloadTypeReviews, proxy:EventLoopProxy<Msg>){
+    // Older runtimes and other security mechanisms retain their default protection.
+    let Ok(web)=view.webview().cast::<ICoreWebView2_26>() else{return};
+    let handler=webview2_com::SaveFileSecurityCheckStartingEventHandler::create(Box::new(move|_,args|{
+        let Some(args)=args else{return Ok(())};
+        unsafe {
+            let mut raw=PWSTR::null();args.FilePath(&mut raw)?;
+            if raw.is_null(){return Ok(())}
+            let path=PathBuf::from(take_pwstr(raw));
+            // Restrict replacement to conventional Windows installers. Leave other
+            // file types and unknown/insecure origins to the runtime's normal policy.
+            let ext=path.extension().and_then(|x|x.to_str()).unwrap_or("").to_ascii_lowercase();
+            if !matches!(ext.as_str(),"exe"|"msi"|"msix"){return Ok(())}
+            let mut raw=PWSTR::null();args.DocumentOriginUri(&mut raw)?;
+            if raw.is_null(){return Ok(())}
+            let origin=take_pwstr(raw);
+            let Ok(url)=Url::parse(&origin)else{return Ok(())};
+            if url.scheme()!="https"||url.host_str().is_none(){return Ok(())}
+            let origin=url.origin().ascii_serialization();
+            let name:String=path.file_name().unwrap_or_default().to_string_lossy().chars()
+                .filter(|c|!c.is_control()&&!matches!(*c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')).take(240).collect();
+            // Fail closed on abandoned reviews, and do not queue unlimited prompts.
+            args.SetCancelSave(true)?;
+            if reviews.borrow().len()>=8{return Ok(())}
+            let deferral=args.GetDeferral()?;
+            let token=format!("{:032x}",rand::random::<u128>());
+            let message=format!("Файл: {name}\nСтраница-источник: {origin}\nТип: .{ext}\n\nУстановщик может запускать код и изменять систему. Скачивай только если доверяешь источнику. Это разрешение относится только к типу файла, а не к результату антивирусной проверки.\n\nПродолжить скачивание?");
+            reviews.borrow_mut().push_back(DownloadTypeReview{token,message,args,deferral:Some(deferral)});
+            if proxy.send_event(Msg::DownloadSecurity).is_err(){let abandoned=reviews.borrow_mut().pop_back();drop(abandoned);}
+        }
+        Ok(())
+    }));
+    let mut token=0i64;
+    if let Err(e)=unsafe{web.add_SaveFileSecurityCheckStarting(&handler,&mut token)}{eprintln!("File type review: {e}");}
+}
+fn attach_downloads(view:&WebView, owner:u64, live:Rc<RefCell<Vec<ActiveDownload>>>, settings:Rc<RefCell<(String,bool)>>, dialogs:DownloadDialogs, reviews:DownloadTypeReviews, proxy:EventLoopProxy<Msg>)->windows::core::Result<()> {
+    configure_download_dialog(view);
+    attach_file_type_review(view,reviews,proxy.clone());
     let w=view.webview().cast::<ICoreWebView2_4>()?;
     let handler=webview2_com::DownloadStartingEventHandler::create(Box::new(move |_,args|{let Some(args)=args else{return Ok(())};unsafe{
+        args.SetHandled(true)?; // Z owns the progress UI, including while the save picker is open.
         let op=args.DownloadOperation()?;let mut path=PWSTR::null();args.ResultFilePath(&mut path)?;let mut target=PathBuf::from(take_pwstr(path));let (dir,ask)=settings.borrow().clone();
         let mut uri=PWSTR::null();let source=if op.Uri(&mut uri).is_ok(){take_pwstr(uri)}else{String::new()};
         if target.extension().and_then(|v|v.to_str()).map(|v|v.eq_ignore_ascii_case("crx")).unwrap_or(false) || crate::extensions::store_download(&source){
             args.SetHandled(true)?;args.SetCancel(true)?;
             let id=crate::extensions::download_id(&source,&target).unwrap_or_default();let _=proxy.send_event(Msg::CrxRequest(id));return Ok(())
         }
-        // The custom manager owns the presentation, WebView2 owns the transfer and security checks.
-        if !crate::extensions::dangerous(&target){args.SetHandled(true)?;}
         if !dir.is_empty(){if let Some(n)=target.file_name(){let folder=PathBuf::from(dir);if folder.is_dir(){target=folder.join(n);}}}
-        if ask {let def=args.GetDeferral()?;let name=target.file_name().unwrap_or_default().to_string_lossy().into_owned();let mut dialog=rfd::FileDialog::new().set_file_name(&name);if let Some(parent)=target.parent(){dialog=dialog.set_directory(parent);}let pick=dialog.save_file();if let Some(p)=pick{target=p;}else{let _=args.SetCancel(true);let _=def.Complete();return Ok(())}let result=args.SetResultFilePath(PCWSTR(wide(&target.to_string_lossy()).as_ptr()));let _=def.Complete();result?;}else if !target.as_os_str().is_empty(){let original=target.clone();let stem=original.file_stem().unwrap_or_default().to_string_lossy();let ext=original.extension().map(|x|format!(".{}",x.to_string_lossy())).unwrap_or_default();let mut n=1;while target.exists()||live.borrow().iter().any(|d|d.record.path==target.to_string_lossy().as_ref()){target=original.with_file_name(format!("{stem} ({n}){ext}"));n+=1;if n>10000{args.SetCancel(true)?;return Ok(())}}args.SetResultFilePath(PCWSTR(wide(&target.to_string_lossy()).as_ptr()))?;}
-        let id=now_ms().max(live.borrow().iter().map(|d|d.record.id.saturating_add(1)).max().unwrap_or(0));let mut total=0;let _=op.TotalBytesToReceive(&mut total);
-        live.borrow_mut().push(ActiveDownload{record:DownloadRecord{id,path:target.to_string_lossy().into_owned(),received:0,total,state:"loading".into(),speed:0.0,source},op,updated:Instant::now(),last_progress:Instant::now()});let _=proxy.send_event(Msg::DownloadStarted(id));
-        // Do not disable WebView2's own security/download dialog.
+        if ask {
+            // Return from WebView2's event callback before opening a modal file picker.
+            let def=args.GetDeferral()?;let live=live.clone();let events=proxy.clone();
+            dialogs.borrow_mut().push_back(Box::new(move|parent_window|{
+                let name=target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let mut dialog=rfd::FileDialog::new().set_parent(parent_window).set_file_name(&name);if let Some(parent)=target.parent(){dialog=dialog.set_directory(parent);}
+                let result=if let Some(p)=dialog.save_file(){register_download(&args,op,p,source,owner,&live,&events)}else{args.SetCancel(true)};
+                if result.is_err(){let _=args.SetCancel(true);}let _=def.Complete();
+            }));let _=proxy.send_event(Msg::DownloadDialog);
+        }else{
+            let original=target.clone();let stem=original.file_stem().unwrap_or_default().to_string_lossy();let ext=original.extension().map(|x|format!(".{}",x.to_string_lossy())).unwrap_or_default();let mut n=1;
+            while target.exists()||live.borrow().iter().any(|d|d.record.path==target.to_string_lossy().as_ref()){target=original.with_file_name(format!("{stem} ({n}){ext}"));n+=1;if n>10000{args.SetCancel(true)?;return Ok(())}}
+            register_download(&args,op,target,source,owner,&live,&proxy)?;
+        }
         Ok(())
     }}));let mut token=0;unsafe{w.add_DownloadStarting(&handler,&mut token)}
+}
+fn register_download(args:&ICoreWebView2DownloadStartingEventArgs,op:ICoreWebView2DownloadOperation,target:PathBuf,source:String,owner:u64,live:&Rc<RefCell<Vec<ActiveDownload>>>,proxy:&EventLoopProxy<Msg>)->windows::core::Result<()> {
+    unsafe{
+        // Preserve the runtime-selected destination unless the user actually changed it.
+        let mut original=PWSTR::null();args.ResultFilePath(&mut original)?;
+        if PathBuf::from(take_pwstr(original))!=target {
+            args.SetResultFilePath(PCWSTR(wide(&target.to_string_lossy()).as_ptr()))?;
+        }
+        // Suppress the default progress UI without changing the runtime security policy.
+        args.SetHandled(true)?;
+        let id=now_ms().max(live.borrow().iter().map(|d|d.record.id.saturating_add(1)).max().unwrap_or(0));let mut total=0;let _=op.TotalBytesToReceive(&mut total);
+        live.borrow_mut().push(ActiveDownload{record:DownloadRecord{id,path:target.to_string_lossy().into_owned(),received:0,total,state:"loading".into(),speed:0.0,detail:String::new(),source},op,updated:Instant::now(),owner,finalizing_since:None});let _=proxy.send_event(Msg::DownloadStarted(id));
+        Ok(())
+    }
 }
 fn attach_accelerators(view:&WebView,proxy:EventLoopProxy<Msg>){
     let controller=view.controller();let handler=webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(move|_,args|{let Some(a)=args else{return Ok(())};unsafe{
@@ -140,14 +242,23 @@ fn attach_accelerators(view:&WebView,proxy:EventLoopProxy<Msg>){
 #[derive(Deserialize)]
 struct Command { action: String, #[serde(default)] value: String, #[serde(default)] id: u64 }
 #[derive(Debug)]
-enum Msg { Ui(String), Loaded(u64, u64, String), Title(u64, u64, String), Popup(String, bool), Link(u64,u64,String,bool,String), Language(u64,u64,String,String), OAuth(Result<(String,String,String,String),String>), ExtensionChanged(String), DownloadChanged, DownloadStarted(u64), CrxRequest(String), CrxReady(Result<crate::extensions::Package,String>) }
-struct Tab { opener: Option<u64>, id: u64, url: String, title: String, view: Option<WebView>, used: Instant, pinned: bool, generation: u64, muted: bool, audible: bool }
+enum Msg { Ui(String), Loaded(u64, u64, String), Title(u64, u64, String), Popup(String, bool), Link(u64,u64,String,bool,String), Language(u64,u64,String,String), OAuth(Result<(String,String,String,String),String>), ExtensionChanged(String), DownloadChanged, DownloadDialog, DownloadSecurity, DownloadStarted(u64), CrxRequest(String), CrxReady(Result<crate::extensions::Package,String>), FiltersReady(Vec<u8>,usize), Cosmetic(u64,u64,String,Vec<String>,Vec<String>), Pick(u64,u64,String,String,String) }
+struct Tab { favicon:String, opener: Option<u64>, id: u64, url: String, title: String, view: Option<WebView>, used: Instant, pinned: bool, generation: u64, muted: bool, audible: bool }
 #[derive(Serialize)]
-struct TabUi { id: u64, title: String, url: String, sleeping: bool, pinned: bool, muted: bool, audible: bool }
+struct TabUi { favicon:String, id: u64, title: String, url: String, sleeping: bool, pinned: bool, muted: bool, audible: bool }
 struct Browser {
-    tabs: Vec<Tab>, active: u64, next: u64, shell: WebView, context: WebContext, _shell_context: WebContext, extension_view: Option<WebView>, extensions: Rc<RefCell<Vec<ICoreWebView2BrowserExtension>>>, downloads_live: Rc<RefCell<Vec<ActiveDownload>>>, download_settings: Rc<RefCell<(String,bool)>>, consent: Option<(u64,String,String,windows_future::IAsyncOperation<windows::Security::Credentials::UI::UserConsentVerificationResult>)>,
+    tabs: Vec<Tab>, active: u64, next: u64, shell: WebView, context: WebContext, _shell_context: WebContext, extension_view: Option<WebView>, extensions: Rc<RefCell<Vec<ICoreWebView2BrowserExtension>>>, downloads_live: Rc<RefCell<Vec<ActiveDownload>>>, download_settings: Rc<RefCell<(String,bool)>>, download_dialogs:DownloadDialogs, download_reviews:DownloadTypeReviews, active_download_review:Option<DownloadTypeReview>, consent: Option<(u64,String,String,windows_future::IAsyncOperation<windows::Security::Credentials::UI::UserConsentVerificationResult>)>,
     profile: Profile, file: PathBuf, window: Window, proxy: EventLoopProxy<Msg>, panel: String, theme_policy:Rc<RefCell<ThemePolicy>>,
-    autostart_registered: bool, status: String, focused: bool, dirty: bool, private: bool, chat: Option<WebView>, chat_open: bool, ad_settings: Rc<RefCell<AdSettings>>, blocked: Rc<Cell<u64>>, ad_errors: bool, last_private: Option<Instant>, translated: HashSet<(u64,String)>, last_restore: Option<Instant>, secondary: bool, oauth_busy: bool, locked: bool, lock_enabled: bool, last_unlock: Option<Instant>, download_notice: Option<(u64,Instant)>, overlay_rects: Vec<[i32;4]>, zoom_notice: Option<Instant>, pending_transfer: Option<(u64,PathBuf,Instant)>, installing: bool, exit_after_transfer: bool, modal_open: bool,
+    autostart_registered: bool, status: String, focused: bool, dirty: bool, private: bool, chat: Option<WebView>, chat_open: bool, ad_settings: Rc<RefCell<AdSettings>>, blocked: Rc<Cell<u64>>, ad_errors: bool, ad_engine:AdEngine, ad_list_count:usize, ad_updating:bool, picker:Option<(u64,u64,String)>, last_private: Option<Instant>, translated: HashSet<(u64,String)>, last_restore: Option<Instant>, secondary: bool, oauth_busy: bool, locked: bool, lock_enabled: bool, last_unlock: Option<Instant>, download_notice: Option<(u64,Instant)>, overlay_rects: Vec<[i32;4]>, zoom_notice: Option<Instant>, pending_transfer: Option<(u64,PathBuf,Instant)>, installing: bool, exit_after_transfer: bool, modal_open: bool,
+}
+// Permit registered-style external URI schemes to reach the runtime's own confirmation dialog.
+// Local files, script URLs and sensitive Windows shell protocols remain disallowed.
+fn external_uri(s:&str)->bool{
+    if s.len()>16384||s.chars().any(|c|c.is_control()){return false}
+    let Ok(u)=Url::parse(s)else{return false};let scheme=u.scheme();
+    if matches!(scheme,"http"|"https"|"file"|"javascript"|"vbscript"|"data"|"blob"|"about"|"z"|"shell"|"search"|"search-ms"|"ms-msdt"|"ms-appinstaller"|"ms-officecmd"|"ms-settings"|"edge"|"microsoft-edge"|"chrome"|"devtools"){return false}
+    let external=matches!(scheme,"mailto"|"tel"|"sms"|"roblox-player"|"roblox"|"steam"|"discord"|"tg"|"zoommtg"|"vscode"|"x-github-desktop-auth"|"x-github-client"|"slack"|"msteams"|"spotify")||s.split_once(':').map(|(_,tail)|tail.starts_with("//")).unwrap_or(false);
+    external
 }
 pub(crate) fn web_url(s: &str) -> bool { Url::parse(s).map(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some()).unwrap_or(false) }
 fn address(s: &str) -> Option<String> {
@@ -203,32 +314,117 @@ impl Browser {
     fn poll_zoom(&mut self){let t=&self.tabs[self.index()];if let Some(v)=&t.view{let mut z=1.0; if unsafe{v.controller().ZoomFactor(&mut z)}.is_ok()&&z.is_finite()&&(0.25..=5.0).contains(&z){let h=host(&t.url);if !h.is_empty()&&(self.profile.zoom.get(&h).copied().unwrap_or(1.0)-z).abs()>0.001{self.profile.zoom.insert(h,z);self.dirty=true;self.save();self.show_zoom(z);}}}}
     fn show_zoom(&mut self,z:f64){self.zoom_notice=Some(Instant::now());let _=self.shell.evaluate_script(&format!("window.showZoom && window.showZoom({});",(z*100.0).round() as i32));}
     fn download_list(&self)->Vec<DownloadRecord>{let mut a:Vec<_>=self.downloads_live.borrow().iter().map(|d|d.record.clone()).collect();a.extend(self.profile.downloads.iter().cloned());a.sort_by(|x,y|y.id.cmp(&x.id));a}
-    fn poll_downloads(&mut self){let mut finished=Vec::new();let mut changed=false;{
-        let mut live=self.downloads_live.borrow_mut();for d in live.iter_mut(){unsafe{
-            let mut bytes=0;let mut total=0;let mut state=COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
-            if d.op.State(&mut state).is_err(){d.record.state="failed".into();finished.push(d.record.clone());continue}
-            let _=d.op.BytesReceived(&mut bytes);let _=d.op.TotalBytesToReceive(&mut total);
-            let mut path=PWSTR::null();if d.op.ResultFilePath(&mut path).is_ok(){let p=take_pwstr(path);if !p.is_empty(){d.record.path=p;}}
-            let secs=d.updated.elapsed().as_secs_f64().max(0.01);d.record.speed=((bytes-d.record.received).max(0) as f64)/secs;
-            if bytes>d.record.received{d.last_progress=Instant::now();}d.record.received=bytes.max(0);d.record.total=total;d.updated=Instant::now();
-            if d.record.state=="cancelled"{finished.push(d.record.clone());}
-            else if state==COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED{d.record.state="complete".into();finished.push(d.record.clone());}
-            else if state==COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED{let mut reason=COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;let _=d.op.InterruptReason(&mut reason);
-                if reason==COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED && d.record.state=="paused"{d.record.speed=0.0;}
-                else{d.record.state=if reason==COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED{"cancelled"}else{"failed"}.into();finished.push(d.record.clone());}
-            }else if d.record.state!="paused"{d.record.state="loading".into();if d.last_progress.elapsed()>Duration::from_secs(90){let _=d.op.Cancel();d.record.state="failed".into();finished.push(d.record.clone());}}
-            changed=true;}}
-        live.retain(|d|!finished.iter().any(|r|r.id==d.record.id));}
+    fn poll_downloads(&mut self){
+        let mut finished=Vec::new();let mut changed=false;let mut review_notice=None;
+        {
+            let mut live=self.downloads_live.borrow_mut();
+            for d in live.iter_mut(){unsafe{
+                let mut bytes=d.record.received;let mut total=d.record.total;let mut state=COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;
+                if d.op.State(&mut state).is_err(){
+                    // A failed COM read is not proof of completion or cancellation.
+                    d.record.speed=0.0;d.record.detail="Состояние WebView2 недоступно. Обнови статус или отмени загрузку.".into();
+                    if d.record.state!="verifying"{review_notice=Some(d.record.id);}
+                    d.record.state="verifying".into();download_disk_note(&mut d.record);changed=true;continue
+                }
+                let _=d.op.BytesReceived(&mut bytes);let _=d.op.TotalBytesToReceive(&mut total);
+                let mut path=PWSTR::null();if d.op.ResultFilePath(&mut path).is_ok()&&!path.is_null(){let p=take_pwstr(path);if !p.is_empty(){d.record.path=p;}}
+                let secs=d.updated.elapsed().as_secs_f64().max(0.01);d.record.speed=((bytes-d.record.received).max(0) as f64)/secs;
+                d.record.received=bytes.max(0);d.record.total=total;d.updated=Instant::now();
+                if state==COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED{
+                    d.record.speed=0.0;
+                    if PathBuf::from(&d.record.path).is_file(){d.record.state="complete".into();d.record.detail.clear();}
+                    else{d.record.state="missing".into();d.record.detail="WebView2 завершил загрузку, но файл недоступен по указанному пути.".into();}
+                    finished.push(d.record.clone());
+                }else if state==COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED{
+                    let mut reason=COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;
+                    if d.op.InterruptReason(&mut reason).is_err(){
+                        if d.record.state!="verifying"{review_notice=Some(d.record.id);}
+                        d.record.state="verifying".into();d.record.speed=0.0;d.record.detail="Загрузка прервана, но причина пока недоступна. Обнови статус или отмени загрузку.".into();download_disk_note(&mut d.record);changed=true;continue
+                    }
+                    d.record.speed=0.0;d.finalizing_since=None;
+                    if reason==COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_PAUSED{
+                        d.record.state="paused".into();d.record.detail.clear();
+                    }else if download_resume_allowed(reason) && {let mut allowed=Default::default();d.op.CanResume(&mut allowed).is_ok()&&allowed.as_bool()} {
+                        if d.record.state!="interrupted"{review_notice=Some(d.record.id);}
+                        d.record.state="interrupted".into();d.record.detail=format!("Загрузка прервана (код {}). Можно продолжить.",reason.0);
+                    }else{
+                        let (status,detail)=match reason{
+                            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED=>("cancelled",if total>0&&bytes>=total{"WebView2 отменил загрузку после получения данных. Файл не подтверждён.".into()}else{String::new()}),
+                            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_MALICIOUS=>("blocked","SmartScreen сообщил об угрозе. Не открывай файл.".into()),
+                            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED_BY_POLICY=>("blocked","Загрузка запрещена политикой безопасности.".into()),
+                            COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_FILE_SECURITY_CHECK_FAILED=>("security_error","Проверка безопасности завершилась ошибкой. Файл не подтверждён.".into()),
+                            _=>("failed",format!("WebView2: код прерывания {}",reason.0)),
+                        };
+                        d.record.state=status.into();d.record.detail=detail;download_disk_note(&mut d.record);finished.push(d.record.clone());
+                    }
+                }else{
+                    if total>0&&bytes>=total{
+                        if d.record.state!="verifying"{review_notice=Some(d.record.id);}
+                        let since=d.finalizing_since.get_or_insert_with(Instant::now);
+                        d.record.state="verifying".into();d.record.speed=0.0;
+                        d.record.detail=if since.elapsed()>=Duration::from_secs(10){"Данные получены, но движок пока не подтвердил файл. Дождись проверки или отмени загрузку.".into()}else{"Данные получены. Проверка безопасности ещё не завершена.".into()};download_disk_note(&mut d.record);
+                    }else{d.record.state="loading".into();d.finalizing_since=None;d.record.detail.clear();}
+                }
+                changed=true;
+            }}
+            live.retain(|d|!finished.iter().any(|r|r.id==d.record.id));
+        }
         if !finished.is_empty(){let notice=finished.iter().max_by_key(|r|r.id).map(|r|r.id);self.profile.downloads.extend(finished);self.profile.downloads.sort_by(|x,y|y.id.cmp(&x.id));self.profile.downloads.truncate(500);self.dirty=true;self.save();if let Some(id)=notice{self.show_download_notice(id);}}
-        if changed{let n=self.downloads_live.borrow().iter().filter(|d|d.record.state=="loading").count();if self.panel=="downloads"{let data=serde_json::json!({"records":self.download_list(),"count":n});let _=self.shell.evaluate_script(&format!("window.updateDownloads && window.updateDownloads({data})"));}else{let _=self.shell.evaluate_script(&format!("window.updateDownloadCount && window.updateDownloadCount({n})"));}}
+        else if let Some(id)=review_notice{if self.panel!="downloads"{self.show_download_notice(id);}}
+        if changed{let n=self.downloads_live.borrow().iter().filter(|d|matches!(d.record.state.as_str(),"loading"|"verifying"|"interrupted")).count();if self.panel=="downloads"{let data=serde_json::json!({"records":self.download_list(),"count":n});let _=self.shell.evaluate_script(&format!("window.updateDownloads && window.updateDownloads({data})"));}else{let _=self.shell.evaluate_script(&format!("window.updateDownloadCount && window.updateDownloadCount({n})"));}}
+    }
+    fn poll_metadata(&mut self){let mut changed=false;for t in &mut self.tabs{let Some(v)=&t.view else{continue};let Ok(url)=v.url()else{continue};if !web_url(&url){continue}let web=v.webview();let mut title=PWSTR::null();let mut favicon=PWSTR::null();unsafe{if web.DocumentTitle(&mut title).is_err(){title=PWSTR::null();}if let Ok(w)=web.cast::<ICoreWebView2_15>(){let _=w.FaviconUri(&mut favicon);}}
+        let title=if title.is_null(){String::new()}else{take_pwstr(title)};let icon=if favicon.is_null(){String::new()}else{take_pwstr(favicon)};let title=if title.trim().is_empty(){host(&url)}else{title.chars().take(200).collect()};let icon=if icon.len()<=16384&&(web_url(&icon)||icon.starts_with("data:image/png;base64,")||icon.starts_with("data:image/x-icon;base64,")){icon}else{String::new()};
+        if t.url!=url||t.title!=title||t.favicon!=icon{t.url=url;t.title=title;t.favicon=icon;changed=true;if let Some(e)=self.profile.history.iter_mut().find(|e|e.url==t.url){e.title=t.title.clone();}}
+    }if changed{self.dirty=true;self.save();self.sync();}}
+    fn update_filters(&mut self){if self.private||self.secondary||self.ad_updating||!self.profile.ad.enabled{return}self.ad_updating=true;let root=self.root().to_path_buf();let proxy=self.proxy.clone();std::thread::spawn(move||{let old=crate::adfilter::cached(&root);let (text,count)=crate::adfilter::update(&root);let bytes=if text!=old&&!text.is_empty(){crate::adfilter::engine(&text).serialize()}else{Vec::new()};let _=proxy.send_event(Msg::FiltersReady(bytes,count));});}
+    fn request_cosmetic(&self,id:u64){if self.locked{return}let Some(t)=self.tabs.iter().find(|t|t.id==id)else{return};let Some(v)=&t.view else{return};let Ok(url)=v.url()else{return};if !web_url(&url){return}if !allowed_ad(&self.profile.ad,&host(&url)){let _=v.evaluate_script("document.getElementById('z-ad-rules')?.remove()");return}let generation=t.generation;let proxy=self.proxy.clone();let _=v.evaluate_script_with_callback("(()=>{let c=new Set(),i=new Set();for(const n of document.querySelectorAll('[class],[id]')){if(c.size+i.size>12000)break;if(n.id)i.add(n.id);for(const x of n.classList)c.add(x)}return [location.href,[...c],[...i]]})()",move|result|{if let Ok((actual,classes,ids))=serde_json::from_str::<(String,Vec<String>,Vec<String>)>(&result){if actual==url{let _=proxy.send_event(Msg::Cosmetic(id,generation,url.clone(),classes,ids));}}});}
+    fn apply_cosmetic(&self,id:u64,generation:u64,url:&str,classes:Vec<String>,ids:Vec<String>){if self.locked{return}let Some(v)=self.tabs.iter().find(|t|t.id==id&&t.generation==generation).and_then(|t|t.view.as_ref())else{return};if v.url().ok().as_deref()!=Some(url)||!allowed_ad(&self.profile.ad,&host(url)){return}let mut rules=crate::adfilter::selectors(&self.ad_engine.borrow(),url,classes,ids);if let Some(custom)=self.profile.ad.custom.get(&host(url)){rules.extend(custom.iter().cloned());}let rules=serde_json::json!(rules);let _=v.evaluate_script(&format!("(()=>{{if(location.href!=={})return;const rules={rules};let el=document.getElementById('z-ad-rules');const css=rules.filter(x=>typeof x==='string'&&!/[{{}}]/.test(x)).filter(x=>{{try{{document.querySelector(x);return true}}catch{{return false}}}}).map(x=>x+'{{display:none!important}}').join('\\n');if(el&&el.textContent===css)return;if(!el){{el=document.createElement('style');el.id='z-ad-rules';(document.head||document.documentElement).append(el)}}el.textContent=css;}})()",serde_json::json!(url)));}
+    fn start_picker(&mut self){if self.private||self.secondary{return}let t=&self.tabs[self.index()];let Some(v)=&t.view else{return};if !allowed_ad(&self.profile.ad,&host(&t.url)){return}let token=format!("{:032x}",rand::random::<u128>());let id=t.id;let generation=t.generation;let js=include_str!("../assets/ad-picker.js").replace("__TOKEN__",&token);let _=v.evaluate_script(&js);self.picker=Some((id,generation,token));self.panel.clear();self.status="Выбери рекламный элемент на странице. Esc — отмена.".into();}
+    fn accept_picker(&mut self,id:u64,generation:u64,url:&str,token:&str,selector:&str){if self.private||self.secondary||self.locked||id!=self.active||self.picker.as_ref().map(|(i,g,t)|(*i,*g,t.as_str()))!=Some((id,generation,token))||selector.is_empty()||selector.contains(['{','}']){return}let Some(v)=self.tabs.iter().find(|t|t.id==id&&t.generation==generation).and_then(|t|t.view.as_ref())else{return};if v.url().ok().as_deref()!=Some(url){return}self.picker=None;let list=self.profile.ad.custom.entry(host(url)).or_default();if list.len()<100&&!list.contains(&selector.to_string()){list.push(selector.to_string());self.update_ads();self.save();self.refresh();}}
+    fn poll_external(&mut self){if self.private||self.secondary||self.locked{return}let room=MAX_TABS.saturating_sub(self.tabs.len());for url in crate::external_links::receive(self.root(),room){if self.tabs.len()==1&&self.tabs[0].url==HOME{self.navigate(&url);}else{self.add(url);}self.window.set_visible(true);self.window.set_minimized(false);crate::transfer::foreground(self.parent_hwnd());self.dirty=true;self.save();self.refresh();}}
+    fn cancel_download_type_reviews(&mut self){
+        let pending=std::mem::take(&mut *self.download_reviews.borrow_mut());
+        let active=self.active_download_review.take();
+        drop(active);drop(pending);
+    }
+    fn poll_download_type_review(&mut self){
+        if self.locked {self.cancel_download_type_reviews();return}
+        if self.active_download_review.is_some()||self.modal_open||!self.is_foreground(){return}
+        let review=self.download_reviews.borrow_mut().pop_front();
+        if let Some(review)=review{
+            let script=format!("window.reviewDownloadType && window.reviewDownloadType({},{});",serde_json::json!(review.token),serde_json::json!(review.message));
+            if self.shell.evaluate_script(&script).is_ok(){self.active_download_review=Some(review);}
+        }
+    }
+    fn decide_download_type(&mut self,value:&str){
+        let Some((token,choice))=value.split_once(':')else{return};
+        if !matches!(choice,"allow"|"cancel"){return}
+        if self.active_download_review.as_ref().map(|r|r.token.as_str())!=Some(token){return}
+        if let Some(review)=self.active_download_review.take(){review.finish(choice=="allow"&&!self.locked);}
     }
     fn download_action(&mut self,id:u64,action:&str){
-        if matches!(action,"pause"|"resume"|"cancel"){let mut live=self.downloads_live.borrow_mut();if let Some(d)=live.iter_mut().find(|d|d.record.id==id){let res=unsafe{match action{"pause"=>d.op.Pause(),"resume"=>d.op.Resume(),_=>d.op.Cancel()}};if res.is_ok(){d.record.state=if action=="pause"{"paused"}else if action=="resume"{"loading"}else{"cancelled"}.into();d.last_progress=Instant::now();}else{self.status="Действие недоступно".into();}}return}
+        if action=="review" {
+            self.poll_downloads();
+            if self.downloads_live.borrow().iter().any(|d|d.record.id==id&&d.record.state=="verifying"){
+                self.status="WebView2 ещё не подтвердил файл. Дождись завершения проверки или отмени загрузку; открыть неподтверждённый файл нельзя.".into();
+            }else{self.status="Состояние загрузки обновлено.".into();}
+            self.notify();return
+        }
+        if action=="drag"{if let Some(rec)=self.download_list().into_iter().find(|x|x.id==id&&x.state=="complete"){if let Err(e)=crate::file_drag::start(self.parent_hwnd(),&PathBuf::from(rec.path)){self.status=e;}}return}
+        if matches!(action,"pause"|"resume"|"cancel"){
+            let error={let mut live=self.downloads_live.borrow_mut();if let Some(d)=live.iter_mut().find(|d|d.record.id==id){
+                if (action=="pause"&&d.record.state!="loading")||(action=="resume"&&!matches!(d.record.state.as_str(),"paused"|"interrupted")){return}
+                unsafe{if action=="resume"{let mut state=COREWEBVIEW2_DOWNLOAD_STATE_IN_PROGRESS;let mut reason=COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_NONE;let mut allowed=Default::default();
+                    if d.op.State(&mut state).is_ok()&&state==COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED&&d.op.InterruptReason(&mut reason).is_ok()&&download_resume_allowed(reason)&&d.op.CanResume(&mut allowed).is_ok()&&allowed.as_bool(){d.op.Resume().err().map(|e|format!("Не удалось продолжить: {e}"))}else{Some("WebView2 больше не разрешает возобновить эту загрузку.".into())}
+                }else{(if action=="pause"{d.op.Pause()}else{d.op.Cancel()}).err().map(|e|format!("Действие недоступно: {e}"))}}
+            }else{None}};if let Some(e)=error{self.status=e;self.notify();}return
+        }
         if action=="remove"{self.profile.downloads.retain(|d|d.id!=id);self.dirty=true;return}
         if action=="retry"{if let Some(rec)=self.profile.downloads.iter().find(|d|d.id==id&&matches!(d.state.as_str(),"failed"|"cancelled")){let url=rec.source.clone();if web_url(&url){self.add(url);}else{self.status="Повтори скачивание на исходном сайте".into();}}return}
-        if action=="folder"||action=="open"{if let Some(rec)=self.download_list().into_iter().find(|x|x.id==id&&x.state=="complete"){let path=PathBuf::from(rec.path);let target=if action=="folder"{path.parent().map(PathBuf::from)}else{Some(path)};if let Some(p)=target.filter(|x|x.exists()){
+        if action=="folder"||action=="open"{if let Some(rec)=self.download_list().into_iter().find(|x|x.id==id&&x.state=="complete"){let path=PathBuf::from(rec.path);let target=if action=="folder"{path.parent().map(PathBuf::from)}else{Some(path)};if let Some(p)=target.filter(|x|if action=="open"{x.is_file()}else{x.is_dir()}){
             if action=="open"&&crate::extensions::dangerous(&p)&&!self.confirm_native("Открытие потенциально опасного файла",&format!("Этот файл может запускать код. Открывать только если доверяешь источнику:\n{}",p.display())){return}
-            #[link(name="shell32")]extern "system"{fn ShellExecuteW(hwnd:isize,op:*const u16,file:*const u16,params:*const u16,dir:*const u16,show:i32)->isize;}unsafe{let r=ShellExecuteW(self.parent_hwnd(),wide("open").as_ptr(),wide(&p.to_string_lossy()).as_ptr(),std::ptr::null(),std::ptr::null(),1);if r<=32{self.status="Не удалось открыть файл".into();}}}else{self.status="Файл не найден".into();}}}
+            #[link(name="shell32")]extern "system"{fn ShellExecuteW(hwnd:isize,op:*const u16,file:*const u16,params:*const u16,dir:*const u16,show:i32)->isize;}unsafe{let r=ShellExecuteW(self.parent_hwnd(),wide("open").as_ptr(),wide(&p.to_string_lossy()).as_ptr(),std::ptr::null(),std::ptr::null(),1);if r<=32{self.status="Не удалось открыть файл".into();}}}else{self.status="Файл не найден или недоступен".into();if action=="open"{if let Some(r)=self.profile.downloads.iter_mut().find(|r|r.id==id){r.state="missing".into();r.detail="Файл перемещён, удалён или недоступен.".into();self.dirty=true;}}}}}
     }
     fn parent_hwnd(&self)->isize{#[link(name="user32")]extern "system"{fn GetAncestor(hwnd:isize,flags:u32)->isize;}unsafe{GetAncestor(self.shell.hwnd().0 as isize,2)}}
     fn confirm_native(&self,title:&str,text:&str)->bool{#[link(name="user32")]extern "system"{fn MessageBoxW(hwnd:isize,text:*const u16,caption:*const u16,flags:u32)->i32;}unsafe{MessageBoxW(self.parent_hwnd(),wide(text).as_ptr(),wide(title).as_ptr(),0x00000004|0x00000030|0x00000100|0x00010000)==6}}
@@ -250,8 +446,8 @@ impl Browser {
     fn toggle_chat(&mut self){
         if self.chat_open{self.chat_open=false;return;}
         if self.chat.is_none(){
-            let b=WebViewBuilder::new_with_web_context(&mut self.context).with_browser_extensions_enabled(!self.private).with_incognito(self.private).with_bounds(chat_bounds(&self.window)).with_visible(false).with_focused(false).with_background_color(theme_background(&self.profile.theme)).with_url("about:blank").with_navigation_handler(|u|web_url(&u)||u=="about:blank");
-            match b.build_as_child(&self.window){Ok(v)=>{configure_view(&v,&self.profile.theme,!self.private&&self.profile.password_save);attach_page_theme(&v,self.theme_policy.clone(),"https://chatgpt.com/");let _=v.load_url("https://chatgpt.com/");let _=attach_downloads(&v,self.downloads_live.clone(),self.download_settings.clone(),self.proxy.clone());attach_accelerators(&v,self.proxy.clone());self.chat=Some(v)},Err(e)=>{self.status=format!("ChatGPT: {e}");return;}}
+            let b=WebViewBuilder::new_with_web_context(&mut self.context).with_browser_extensions_enabled(!self.private).with_incognito(self.private).with_bounds(chat_bounds(&self.window)).with_visible(false).with_focused(false).with_background_color(theme_background(&self.profile.theme)).with_url("about:blank").with_navigation_handler(|u|web_url(&u)||u=="about:blank"||external_uri(&u));
+            match b.build_as_child(&self.window){Ok(v)=>{configure_view(&v,&self.profile.theme,!self.private&&self.profile.password_save);attach_page_theme(&v,self.theme_policy.clone(),"https://chatgpt.com/");let _=v.load_url("https://chatgpt.com/");let _=attach_downloads(&v,0,self.downloads_live.clone(),self.download_settings.clone(),self.download_dialogs.clone(),self.download_reviews.clone(),self.proxy.clone());attach_accelerators(&v,self.proxy.clone());self.chat=Some(v)},Err(e)=>{self.status=format!("ChatGPT: {e}");return;}}
         }
         self.chat_open=true;
     }
@@ -260,13 +456,13 @@ impl Browser {
 
     fn root(&self)->&std::path::Path{self.file.parent().unwrap_or(std::path::Path::new("."))}
     fn lock_path(&self)->PathBuf{self.file.with_file_name("browser-lock.json")}
-    fn update_lock_state(&mut self){let (enabled,locked)=crate::lock::state(&self.lock_path());let changed=self.locked!=locked||self.lock_enabled!=enabled;self.lock_enabled=enabled;self.locked=locked;if changed{if locked{self.panel.clear();self.consent=None;self.download_notice=None;self.overlay_rects.clear();self.modal_open=false;}self.refresh();}}
+    fn update_lock_state(&mut self){let (enabled,locked)=crate::lock::state(&self.lock_path());let changed=self.locked!=locked||self.lock_enabled!=enabled;self.lock_enabled=enabled;self.locked=locked;if changed{if locked{self.cancel_download_type_reviews();self.panel.clear();self.consent=None;self.download_notice=None;self.overlay_rects.clear();self.modal_open=false;}self.refresh();}}
     fn play_tab_sound(&self, opening:bool) {
         if !self.locked&&self.profile.tab_sounds {crate::sounds::play(&self.profile.sound_pack,opening,self.profile.sound_volume,self.root());}
     }
     fn notice_record(&self)->Option<DownloadRecord>{self.download_notice.and_then(|(id,_)|self.download_list().into_iter().find(|d|d.id==id))}
     fn show_download_notice(&mut self,id:u64){if !self.locked{self.download_notice=Some((id,Instant::now()));self.refresh();}}
-    fn update_notice(&mut self){if self.locked{return}if let Some((id,since))=self.download_notice{let rec=self.notice_record();if rec.is_none()||since.elapsed()>Duration::from_secs(8)&&rec.as_ref().map(|r|!matches!(r.state.as_str(),"loading"|"paused")).unwrap_or(true){self.download_notice=None;self.refresh();}else{let _=self.shell.evaluate_script(&format!("window.renderDownloadNotice && window.renderDownloadNotice({});",serde_json::json!(rec)));let _=id;}}}
+    fn update_notice(&mut self){if self.locked{return}if let Some((id,since))=self.download_notice{let rec=self.notice_record();if rec.is_none()||since.elapsed()>Duration::from_secs(8)&&rec.as_ref().map(|r|!matches!(r.state.as_str(),"loading"|"paused"|"verifying"|"interrupted")).unwrap_or(true){self.download_notice=None;self.refresh();}else{let _=self.shell.evaluate_script(&format!("window.renderDownloadNotice && window.renderDownloadNotice({});",serde_json::json!(rec)));let _=id;}}}
 
     fn poll_audio(&mut self){
         let mut changed=false;
@@ -296,18 +492,24 @@ impl Browser {
     fn sync(&self) {
         if self.locked{let _=self.shell.evaluate_script(&format!("window.setBrowserLock && window.setBrowserLock(true,{});",serde_json::json!(self.status)));return}
         let _=self.shell.evaluate_script("window.setBrowserLock && window.setBrowserLock(false,'');");
-        let tabs: Vec<_> = self.tabs.iter().map(|t| TabUi { id:t.id, title:t.title.clone(), url:t.url.clone(), sleeping:t.view.is_none() && t.url != HOME, pinned:t.pinned, muted:t.muted, audible:t.audible }).collect();
+        let tabs: Vec<_> = self.tabs.iter().map(|t| TabUi { favicon:t.favicon.clone(), id:t.id, title:t.title.clone(), url:t.url.clone(), sleeping:t.view.is_none() && t.url != HOME, pinned:t.pinned, muted:t.muted, audible:t.audible }).collect();
         let t = &self.tabs[self.index()];
         let (back, forward) = t.view.as_ref().map(|v| (v.can_go_back().unwrap_or(false), v.can_go_forward().unwrap_or(false))).unwrap_or((false,false));
         let (password_count,logins,vault_error)=if !self.private && self.panel=="passwords" {match vault::info(&self.vault_path(),&t.url){Ok((n,l))=>(n,l,String::new()),Err(e)=>(0,Vec::new(),e)}}else{(0,Vec::new(),String::new())};
         let entries=if !self.private&&self.panel=="passwords"{vault::list(&self.vault_path()).unwrap_or_default()}else{Vec::new()};
         let (google,_yandex)=oauth::available(&self.file.with_file_name("oauth.json"));
-        let data = serde_json::json!({"vaultEntries":entries,"siteTheme":self.profile.site_theme,"siteExcluded":self.profile.site_exceptions.contains(&host(&t.url)),"siteForced":self.theme_policy.borrow().force_for(&t.url),"siteThemeHost":host(&t.url),"animations":self.profile.animations,"displayName":self.profile.display_name,"avatar":self.profile.avatar,"provider":self.profile.provider,"googleOAuth":google,"yandexOAuth":false,"oauthBusy":self.oauth_busy,"secondary":self.secondary,"tabs":tabs,"active":self.active,"panel":self.panel,"status":self.status,"autoSleep":self.profile.auto_sleep,"theme":self.profile.theme,"startupAnimation":self.profile.startup_animation,"autostartRegistered":self.autostart_registered,"startupMinimized":self.profile.startup_minimized,"restoreSession":self.profile.restore_session,"passwordSave":self.profile.password_save,"closed":if self.panel=="history" {self.profile.closed.as_slice()}else{&[]},"history":if self.panel=="history" {self.profile.history.as_slice()}else{&[]},"bookmarks":if self.panel=="bookmarks"||self.panel=="settings" {self.profile.bookmarks.as_slice()}else{&[]},"passwordCount":password_count,"logins":logins,"vaultError":vault_error,"back":back,"forward":forward,"live":self.tabs.iter().filter(|t|t.view.is_some()).count(),"starred":self.profile.bookmarks.iter().any(|e|e.url==t.url),"shortcuts":self.profile.shortcuts,"sidebar":self.profile.sidebar,"sidebarHidden":self.profile.sidebar_hidden,"private":self.private,"chatOpen":self.chat_open,"adEnabled":self.profile.ad.enabled,"adSite":allowed_ad(&self.profile.ad,&host(&t.url)),"adHost":host(&t.url),"blocked":self.blocked.get(),"adError":self.ad_errors,"tabSounds":self.profile.tab_sounds,"soundPack":self.profile.sound_pack,"soundVolume":self.profile.sound_volume,"userSoundOpen":crate::sounds::user_ready(self.root(),true),"userSoundClose":crate::sounds::user_ready(self.root(),false),"lockEnabled":self.lock_enabled,"downloadNotice":self.notice_record(),"downloadDir":self.profile.download_dir,"askDownload":self.profile.ask_download,"downloads":if self.panel=="downloads" {self.download_list()}else{Vec::new()},"extensions":if self.panel=="settings" {self.extension_list()}else{Vec::new()},"downloadCount":self.downloads_live.borrow().iter().filter(|d|d.record.state=="loading").count(),"googleEmail":self.profile.google_email,"autoTranslate":self.profile.auto_translate_sites.contains(&host(&t.url))});
+        let data = serde_json::json!({"vaultEntries":entries,"siteTheme":self.profile.site_theme,"siteExcluded":self.profile.site_exceptions.contains(&host(&t.url)),"siteForced":self.theme_policy.borrow().force_for(&t.url),"siteThemeHost":host(&t.url),"animations":self.profile.animations,"displayName":self.profile.display_name,"avatar":self.profile.avatar,"provider":self.profile.provider,"googleOAuth":google,"yandexOAuth":false,"oauthBusy":self.oauth_busy,"secondary":self.secondary,"tabs":tabs,"active":self.active,"panel":self.panel,"status":self.status,"autoSleep":self.profile.auto_sleep,"theme":self.profile.theme,"startupAnimation":self.profile.startup_animation,"autostartRegistered":self.autostart_registered,"startupMinimized":self.profile.startup_minimized,"restoreSession":self.profile.restore_session,"passwordSave":self.profile.password_save,"closed":if self.panel=="history" {self.profile.closed.as_slice()}else{&[]},"history":if self.panel=="history" {self.profile.history.as_slice()}else{&[]},"bookmarks":if self.panel=="bookmarks"||self.panel=="settings" {self.profile.bookmarks.as_slice()}else{&[]},"passwordCount":password_count,"logins":logins,"vaultError":vault_error,"back":back,"forward":forward,"live":self.tabs.iter().filter(|t|t.view.is_some()).count(),"starred":self.profile.bookmarks.iter().any(|e|e.url==t.url),"shortcuts":self.profile.shortcuts,"sidebar":self.profile.sidebar,"sidebarHidden":self.profile.sidebar_hidden,"private":self.private,"chatOpen":self.chat_open,"adEnabled":self.profile.ad.enabled,"adSite":allowed_ad(&self.profile.ad,&host(&t.url)),"adHost":host(&t.url),"blocked":self.blocked.get(),"adError":self.ad_errors,"adListCount":self.ad_list_count,"adUpdating":self.ad_updating,"adCustomCount":self.profile.ad.custom.get(&host(&t.url)).map(Vec::len).unwrap_or(0),"tabSounds":self.profile.tab_sounds,"soundPack":self.profile.sound_pack,"soundVolume":self.profile.sound_volume,"userSoundOpen":crate::sounds::user_ready(self.root(),true),"userSoundClose":crate::sounds::user_ready(self.root(),false),"lockEnabled":self.lock_enabled,"downloadNotice":self.notice_record(),"downloadDir":self.profile.download_dir,"askDownload":self.profile.ask_download,"downloads":if self.panel=="downloads" {self.download_list()}else{Vec::new()},"extensions":if self.panel=="settings" {self.extension_list()}else{Vec::new()},"downloadCount":self.downloads_live.borrow().iter().filter(|d|matches!(d.record.state.as_str(),"loading"|"verifying"|"interrupted")).count(),"googleEmail":self.profile.google_email,"autoTranslate":self.profile.auto_translate_sites.contains(&host(&t.url))});
         let _ = self.shell.evaluate_script(&format!("window.renderZ && window.renderZ({});", data));
     }
     fn is_foreground(&self)->bool{
         #[link(name="user32")]extern "system"{fn GetForegroundWindow()->isize;fn GetAncestor(hwnd:isize,flags:u32)->isize;}
         unsafe{GetForegroundWindow()==GetAncestor(self.shell.hwnd().0 as isize,2)}
+    }
+    fn notify_webview_positions(&self){
+        unsafe{let _=self.shell.controller().NotifyParentWindowPositionChanged();
+            for t in &self.tabs{if let Some(v)=&t.view{let _=v.controller().NotifyParentWindowPositionChanged();}}
+            if let Some(v)=&self.chat{let _=v.controller().NotifyParentWindowPositionChanged();}
+        }
     }
     fn layout(&self) {
         let active=&self.tabs[self.index()];let drawer=self.drawer();let page=active.view.is_some();
@@ -318,6 +520,7 @@ impl Browser {
         for t in &self.tabs{if let Some(v)=&t.view{let visible=!self.locked&&page&&t.id==self.active;if visible{let _=v.set_bounds(content_bounds(&self.window,left,right));}let _=v.set_visible(visible);#[link(name="user32")]extern "system"{fn EnableWindow(h:isize,enable:i32)->i32;}unsafe{EnableWindow(v.hwnd().0 as isize,if self.modal_open{0}else{1});}}}
         if let Some(v)=&self.chat{let _=v.set_bounds(chat_bounds(&self.window));let _=v.set_visible(self.chat_open&&!self.locked);#[link(name="user32")]extern "system"{fn EnableWindow(h:isize,enable:i32)->i32;}unsafe{EnableWindow(v.hwnd().0 as isize,if self.modal_open{0}else{1});}}
         self.clip_shell(!self.locked&&page && (self.panel.is_empty()||drawer),drawer,left,right);
+        self.notify_webview_positions();
     }
     fn clip_shell(&self,page:bool,drawer:bool,left:f64,right:f64){
         #[link(name="user32")]extern "system"{fn SetWindowRgn(hwnd:isize,rgn:isize,redraw:i32)->i32;fn SetWindowPos(hwnd:isize,after:isize,x:i32,y:i32,cx:i32,cy:i32,flags:u32)->i32;}
@@ -339,9 +542,10 @@ impl Browser {
         }
     }
     fn memory(&self) {
+        let owners:HashSet<u64>=self.downloads_live.borrow().iter().map(|d|d.owner).collect();
         for t in &self.tabs {
             if let Some(v) = &t.view {
-                let _ = v.set_memory_usage_level(if self.focused && t.id == self.active { MemoryUsageLevel::Normal } else { MemoryUsageLevel::Low });
+                let _ = v.set_memory_usage_level(if (self.focused && t.id == self.active)||owners.contains(&t.id) { MemoryUsageLevel::Normal } else { MemoryUsageLevel::Low });
             }
         }
     }
@@ -353,24 +557,24 @@ impl Browser {
         let generation = self.tabs[i].generation;
         let u = self.tabs[i].url.clone();
         let p = self.proxy.clone(); let p2 = p.clone(); let p3 = p.clone();let link_proxy=p.clone();
-        let site=Rc::new(RefCell::new(host(&u)));let nav_site=site.clone();
+        let site=Rc::new(RefCell::new(u.clone()));let nav_site=site.clone();
         let view = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_bounds(bounds(&self.window,false,false))
             .with_visible(false).with_focused(false).with_background_color(theme_background(&self.profile.theme))
             .with_browser_extensions_enabled(!self.private).with_incognito(self.private).with_hotkeys_zoom(true).with_url("about:blank")
             .with_initialization_script(SEARCH_THEME)
             .with_initialization_script(LINK_ROUTING)
-            .with_ipc_handler(move|req|{let body=req.body();if body.len()>8192{return}if let Ok((mode,url,request))=serde_json::from_str::<(String,String,String)>(body){if matches!(mode.as_str(),"window"|"background")&&web_url(&url)&&request.len()<=64&&request.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){let _=link_proxy.send_event(Msg::Link(id,generation,url,mode=="background",request));}}})
-            .with_navigation_handler(move |u| {let ok=web_url(&u)||u=="about:blank";if ok&&web_url(&u){*nav_site.borrow_mut()=host(&u);}ok})
-            .with_new_window_req_handler(move |u, _| { if web_url(&u) { let _ = p3.send_event(Msg::Popup(u, false)); } NewWindowResponse::Deny })
+            .with_ipc_handler(move|req|{let body=req.body();if body.len()>8192{return}if let Ok((mode,url,token,selector))=serde_json::from_str::<(String,String,String,String)>(body){if mode=="ad_pick"&&selector.len()<=1024&&web_url(&url){let _=link_proxy.send_event(Msg::Pick(id,generation,url,token,selector));}return}if let Ok((mode,url,request))=serde_json::from_str::<(String,String,String)>(body){if matches!(mode.as_str(),"window"|"background")&&web_url(&url)&&request.len()<=64&&request.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){let _=link_proxy.send_event(Msg::Link(id,generation,url,mode=="background",request));}}})
+            .with_navigation_handler(move |u| {let ok=web_url(&u)||u=="about:blank"||external_uri(&u);if ok&&web_url(&u){*nav_site.borrow_mut()=u.clone();}ok})
+            .with_new_window_req_handler(move |u, _| { if external_uri(&u){return NewWindowResponse::Allow} if web_url(&u) { let _ = p3.send_event(Msg::Popup(u, false)); } NewWindowResponse::Deny })
             .with_on_page_load_handler(move |event, url| { if matches!(event, PageLoadEvent::Finished) { let _ = p.send_event(Msg::Loaded(id,generation,url)); } })
             .with_document_title_changed_handler(move |title| { let _ = p2.send_event(Msg::Title(id,generation,title)); })
             .build_as_child(&self.window)?;
         configure_view(&view,&self.profile.theme,!self.private&&self.profile.password_save);
         attach_page_theme(&view,self.theme_policy.clone(),&u);
-        let _=attach_downloads(&view,self.downloads_live.clone(),self.download_settings.clone(),self.proxy.clone());
+        let _=attach_downloads(&view,id,self.downloads_live.clone(),self.download_settings.clone(),self.download_dialogs.clone(),self.download_reviews.clone(),self.proxy.clone());
         attach_accelerators(&view,self.proxy.clone());
-        if attach_ad_filter(&view,self.ad_settings.clone(),site,self.blocked.clone()).is_err(){self.ad_errors=true;}
+        if attach_ad_filter(&view,self.ad_settings.clone(),site,self.blocked.clone(),self.ad_engine.clone()).is_err(){self.ad_errors=true;}
         if self.tabs[i].muted {if let Ok(a)=view.webview().cast::<ICoreWebView2_8>(){let _=unsafe{a.SetIsMuted(true)};}}
         view.load_url(&u)?;
         if let Some(z)=self.profile.zoom.get(&host(&u)){let _=unsafe{view.controller().SetZoomFactor(*z)};}
@@ -382,7 +586,7 @@ impl Browser {
         if self.tabs.len() >= MAX_TABS { self.status = "Достигнут лимит 100 вкладок".into(); return; }
         let i=self.index(); self.tabs[i].used=Instant::now();
         let id=self.next; self.next+=1;
-        self.tabs.push(Tab {opener:None,id,url,title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false});
+        self.tabs.push(Tab {favicon:String::new(),opener:None,id,url,title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false});
         self.active=id; self.panel.clear(); self.wake(); self.play_tab_sound(true);
     }
     fn add_background(&mut self,url:String){
@@ -392,7 +596,7 @@ impl Browser {
         // Closing/reordering a child does not affect the selected tab ID.
         let mut at=self.index()+1;
         while at<self.tabs.len()&&self.tabs[at].opener==Some(opener){at+=1;}
-        let title=host(&url);self.tabs.insert(at,Tab{opener:Some(opener),id,url,title,view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false});
+        let title=host(&url);self.tabs.insert(at,Tab {favicon:String::new(),opener:Some(opener),id,url,title,view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false});
         self.play_tab_sound(true);
     }
     fn restore(&mut self,index:usize){if self.last_restore.map(|t|t.elapsed()<Duration::from_millis(220)).unwrap_or(false){return}if self.tabs.len()>=MAX_TABS||index>=self.profile.closed.len(){return}self.last_restore=Some(Instant::now());let e=self.profile.closed.remove(index);let pos=e.folder.parse::<usize>().ok();self.add(e.url);let i=self.index();self.tabs[i].pinned=e.pinned;self.tabs[i].title=e.title;if let Some(pos)=pos{let tab=self.tabs.remove(i);let at=pos.min(self.tabs.len());self.tabs.insert(at,tab);}self.dirty=true;}
@@ -441,17 +645,20 @@ impl Browser {
         }}
         if let Some((id,ack,start))=&self.pending_transfer{if ack.exists(){let id=*id;let _=fs::remove_file(ack);self.pending_transfer=None;let was_web=self.tabs.iter().find(|t|t.id==id).map(|t|web_url(&t.url)).unwrap_or(false);let last=self.tabs.len()==1;self.close(id);if was_web&&!self.profile.closed.is_empty(){self.profile.closed.remove(0);}if last&&self.secondary&&self.downloads_live.borrow().is_empty()&&!self.chat_open{self.exit_after_transfer=true;}self.dirty=true;self.save();self.refresh();}else if start.elapsed()>Duration::from_secs(5){self.pending_transfer=None;self.status="Окно не приняло вкладку. Она осталась здесь.".into();self.notify();}}
     }
+    fn tab_downloading(&self,id:u64)->bool{self.downloads_live.borrow().iter().any(|d|d.owner==id)}
     fn close(&mut self,id:u64) {
+        if self.tab_downloading(id){self.status="Вкладка скачивает файл. Заверши или отмени загрузку перед закрытием.".into();return}
         if let Some(i)=self.tabs.iter().position(|t|t.id==id) {
             let t=self.tabs.remove(i); if web_url(&t.url){self.profile.closed.insert(0,Entry{title:t.title,url:t.url,folder:i.to_string(),visited:now_ms(),pinned:t.pinned});self.profile.closed.truncate(50);} self.translated.retain(|(tab,_)|*tab!=id); self.play_tab_sound(false);
-            if self.tabs.is_empty() { let id=self.next; self.next+=1; self.tabs.push(Tab{opener:None,id,url:HOME.into(),title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false}); self.active=id; }
+            if self.tabs.is_empty() { let id=self.next; self.next+=1; self.tabs.push(Tab {favicon:String::new(),opener:None,id,url:HOME.into(),title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false}); self.active=id; }
             else if self.active==id { self.active=self.tabs[i.min(self.tabs.len()-1)].id; }
             self.panel.clear(); self.wake();
         }
     }
     fn navigate(&mut self, s:&str) {
         let Some(u)=address(s) else { self.status="Поддерживаются только HTTP и HTTPS".into(); return; };
-        self.panel.clear(); let i=self.index(); if let Some(v)=&self.tabs[i].view{let z=self.profile.zoom.get(&host(&u)).copied().unwrap_or(1.0);let _=unsafe{v.controller().SetZoomFactor(z)};} self.tabs[i].url=u.clone(); self.tabs[i].used=Instant::now();
+        if u==HOME&&self.tab_downloading(self.active){self.status="Вкладка скачивает файл. Открой новую вкладку.".into();return}
+        self.panel.clear(); let i=self.index(); if let Some(v)=&self.tabs[i].view{let z=self.profile.zoom.get(&host(&u)).copied().unwrap_or(1.0);let _=unsafe{v.controller().SetZoomFactor(z)};} if self.tabs[i].url!=u{self.tabs[i].favicon.clear();self.tabs[i].title=if u==HOME{"Новая вкладка".into()}else{host(&u)};}self.tabs[i].url=u.clone(); self.tabs[i].used=Instant::now();
         if u==HOME { self.tabs[i].view.take(); self.tabs[i].audible=false; self.tabs[i].title="Новая вкладка".into(); }
         else if let Some(v)=&self.tabs[i].view { if let Err(e)=v.load_url(&u) { self.status=e.to_string(); } }
         else { self.tabs[i].title=u; self.wake(); }
@@ -471,7 +678,7 @@ impl Browser {
     fn import_tabs(&mut self, entries:Vec<Entry>)->(usize,usize){
         let mut seen:HashSet<String>=self.tabs.iter().map(|t|t.url.clone()).collect();let(mut added,mut skipped)=(0,0);
         for e in entries {if self.tabs.len()>=MAX_TABS||!web_url(&e.url)||!seen.insert(e.url.clone()){skipped+=1;continue}
-            let id=self.next;self.next+=1;self.tabs.push(Tab{opener:None,id,url:e.url.clone(),title:if e.title.is_empty(){e.url}else{e.title},view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false});added+=1;
+            let id=self.next;self.next+=1;self.tabs.push(Tab {favicon:String::new(),opener:None,id,url:e.url.clone(),title:if e.title.is_empty(){e.url}else{e.title},view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false});added+=1;
         }self.dirty=true;(added,skipped)
     }
     fn import_opera(&mut self, request:&str, manual:bool){
@@ -512,6 +719,7 @@ impl Browser {
         if self.private && (c.action.starts_with("import_")||matches!(c.action.as_str(),"bookmark"|"remove_bookmark"|"fill_password"|"clear_passwords"|"vault_remove"|"vault_add"|"profile_name"|"profile_avatar"|"profile_logout"|"profile_settings"|"oauth"|"oauth_config"|"extension_install"|"extension_toggle"|"extension_remove"|"extension_refresh"|"vault_edit"|"vault_reveal"|"default_browser")||(c.action=="panel"&&c.value=="passwords")){self.status="Недоступно в инкогнито".into();self.refresh();return;}
         match c.action.as_str() {
             "ui_modal"=>{self.modal_open=c.value=="true";self.layout();return},
+            "download_type_decision"=>{self.decide_download_type(&c.value);return},
             "ui_overlay"=>{if let Ok(rects)=serde_json::from_str::<Vec<[i32;4]>>(&c.value){self.overlay_rects=rects.into_iter().filter(|r|r[2]>r[0]&&r[3]>r[1]&&r.iter().all(|v|(-100..=20000).contains(v))).take(8).collect();self.layout();}return},
             "extension_store"=>{let url=self.tabs[self.index()].url.clone();if let Some(id)=crate::extensions::store_page_id(&url){self.crx_request(id)}else{self.status="Открой страницу расширения в Chrome Web Store".into();self.notify();}return},
             "incognito"=>self.launch_private(),
@@ -531,7 +739,7 @@ impl Browser {
             "site_theme"=>{if matches!(c.value.as_str(),"off"|"dark"|"system"){self.profile.site_theme=c.value;self.apply_theme();self.dirty=true;}},
             "site_exclude"=>{let url=self.tabs[self.index()].url.clone();let h=host(&url);if web_url(&url)&&!h.is_empty(){let was_forced=self.theme_policy.borrow().force_for(&url);self.profile.site_exceptions.retain(|v|v!=&h);self.profile.site_forced.retain(|v|v!=&h);if was_forced{self.profile.site_exceptions.push(h)}else{self.profile.site_forced.push(h)}self.apply_theme();self.dirty=true;}},
             "reorder"=>{if let Ok(target)=c.value.parse::<u64>(){if let (Some(a),Some(b))=(self.tabs.iter().position(|t|t.id==c.id),self.tabs.iter().position(|t|t.id==target)){let tab=self.tabs.remove(a);self.tabs.insert(b,tab);self.dirty=true;}}},
-            "detach"=>{if self.try_transfer(c.id)||crate::transfer::over_topbar(self.parent_hwnd()){return}if let Some(t)=self.tabs.iter().find(|t|t.id==c.id){let url=t.url.clone();let mut args=vec!["--new-window".to_owned(),url];if self.private{args.push("--incognito".into());}match std::env::current_exe().and_then(|p|std::process::Command::new(p).args(args).spawn()){Ok(child)=>{#[link(name="user32")]extern "system"{fn AllowSetForegroundWindow(pid:u32)->i32;}unsafe{AllowSetForegroundWindow(child.id());}self.close(c.id);self.dirty=true;},Err(e)=>self.status=e.to_string()}}},
+            "detach"=>{if self.tab_downloading(c.id){self.status="Сначала заверши загрузку в этой вкладке".into();self.notify();return}if self.try_transfer(c.id)||crate::transfer::over_topbar(self.parent_hwnd()){return}if let Some(t)=self.tabs.iter().find(|t|t.id==c.id){let url=t.url.clone();let mut args=vec!["--new-window".to_owned(),url];if self.private{args.push("--incognito".into());}match std::env::current_exe().and_then(|p|std::process::Command::new(p).args(args).spawn()){Ok(child)=>{#[link(name="user32")]extern "system"{fn AllowSetForegroundWindow(pid:u32)->i32;}unsafe{AllowSetForegroundWindow(child.id());}self.close(c.id);self.dirty=true;},Err(e)=>self.status=e.to_string()}}},
             "vault_remove"=>{self.status=match vault::remove(&self.vault_path(),c.id){Ok(())=>"Запись удалена".into(),Err(e)=>e};},
             "vault_reveal"=>self.request_vault_reveal(c.id),
             "vault_edit"=>{if let Ok(v)=serde_json::from_str::<[String;3]>(&c.value){self.status=match vault::edit(&self.vault_path(),c.id,&v[0],&v[1],&v[2]){Ok(())=>"Запись обновлена".into(),Err(e)=>e};}},
@@ -552,6 +760,7 @@ impl Browser {
             "sound_import"=>{if !self.private&&!self.secondary{if let Some(path)=rfd::FileDialog::new().add_filter("WAV PCM 16-bit",&["wav"]).pick_file(){self.status=match crate::sounds::import(self.root(),c.id==1,&path){Ok(())=>{self.profile.sound_pack="user_wav".into();self.dirty=true;"Звук загружен".into()},Err(e)=>e};}}},
             "sound_preview"=>{if crate::sounds::valid(&c.value){crate::sounds::play(&c.value,c.id==1,self.profile.sound_volume,self.root());}return},
             "download_notice_close"=>{self.download_notice=None;},
+            "download_notice_hold"=>{if let Some((id,_))=self.download_notice{self.download_notice=Some((id,Instant::now()));}},
             "lock_setup"=>{if !self.private&&!self.secondary{let value=Zeroizing::new(c.value);if let Ok(v)=serde_json::from_str::<[String;2]>(&value){let v=Zeroizing::new(v);self.status=match crate::lock::setup(&self.lock_path(),&v[0],&v[1]){Ok(())=>"Пароль блокировки сохранён".into(),Err(e)=>e};self.update_lock_state();}}},
             "lock_disable"=>{if !self.private&&!self.secondary{let password=Zeroizing::new(c.value);self.status=match crate::lock::disable(&self.lock_path(),password.as_str()){Ok(())=>"Блокировка отключена".into(),Err(e)=>e};self.update_lock_state();}},
             "lock_browser"=>{match crate::lock::lock(&self.lock_path()){Ok(())=>{self.status.clear();self.update_lock_state();},Err(e)=>self.status=e}},
@@ -561,7 +770,10 @@ impl Browser {
             "sidebar_toggle"=>{self.profile.sidebar_hidden=!self.profile.sidebar_hidden;self.dirty=true;},
             "sidebar_set"=>{if let Ok(items)=serde_json::from_str::<Vec<String>>(&c.value){let valid=default_sidebar();let mut seen=HashSet::new();self.profile.sidebar=items.into_iter().filter(|v|valid.contains(v)&&seen.insert(v.clone())).collect();self.dirty=true;}},
             "shortcuts_set"=>{if let Ok(items)=serde_json::from_str::<Vec<Entry>>(&c.value){self.profile.shortcuts=items.into_iter().take(40).filter(|v|web_url(&v.url)&&v.title.len()<=256).collect();self.dirty=true;}},
-            "ad_global"=>{self.profile.ad.enabled=c.value=="true";self.update_ads();},
+            "ad_global"=>{self.profile.ad.enabled=c.value=="true";self.update_ads();self.update_filters();},
+            "ad_update"=>self.update_filters(),
+            "ad_pick"=>self.start_picker(),
+            "ad_reset_custom"=>{let h=host(&self.tabs[self.index()].url);self.profile.ad.custom.remove(&h);self.update_ads();},
             "ad_site"=>{let h=host(&self.tabs[self.index()].url);if self.profile.ad.enabled&&!h.is_empty(){if allowed_ad(&self.profile.ad,&h){self.profile.ad.exceptions.push(h);}else{self.profile.ad.exceptions.retain(|e|h!=*e&&!h.ends_with(&format!(".{e}")));}self.update_ads();}},
             "translate"=>{let u=self.tabs[self.index()].url.clone();if let Some(t)=translation_url(&u,false){self.navigate(&t);}else{self.status="Перевод недоступен для этого адреса".into();}},
             "translate_auto"=>{if !self.private{let u=self.tabs[self.index()].url.clone();let h=host(&u);if self.profile.auto_translate_sites.contains(&h){self.profile.auto_translate_sites.retain(|v|v!=&h);self.status="Автоперевод сайта выключен".into();self.dirty=true;}else if translation_url(&u,false).is_some(){self.profile.auto_translate_sites.push(h);self.status="Автоперевод сайта включён со следующей загрузки".into();self.dirty=true;}}},
@@ -604,20 +816,20 @@ impl Browser {
         if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id && t.generation==generation && t.view.is_some()) {
             // Ignore stale callbacks from a closed/discarded view when possible.
             if let Some(v)=&t.view { if let Ok(current)=v.url() {if current!=url {return;}} }
-            let changed=t.url!=url;t.url=url.clone();self.dirty=true;
+            let changed=t.url!=url;if changed{t.title=host(&url);t.favicon.clear();}t.url=url.clone();self.dirty=true;
             let title=if changed||t.title=="Новая вкладка" {url.clone()}else{t.title.clone()};
             if !self.private && !host(&url).starts_with("sso.") && self.profile.history.first().map(|e|e.url.as_str())!=Some(url.as_str()) {self.profile.history.insert(0,Entry{title,url:url.clone(),folder:String::new(),visited:now_ms(),pinned:false});self.profile.history.truncate(MAX_HISTORY);self.dirty=true;}
         }
         if let Some(v)=self.tabs.iter().find(|t|t.id==id&&t.generation==generation&&t.url==url).and_then(|t|t.view.as_ref()){
             let z=self.profile.zoom.get(&host(&url)).copied().unwrap_or(1.0);let _=unsafe{v.controller().SetZoomFactor(z)};
-            let p=self.proxy.clone();let _=v.evaluate_script_with_callback("document.title || ''",move|result|{if let Ok(title)=serde_json::from_str::<String>(&result){if !title.is_empty(){let _=p.send_event(Msg::Title(id,generation,title));}}});
+            
         }
         if !self.private && id==self.active && self.profile.auto_translate_sites.contains(&host(&url)) && translation_url(&url,true).is_some() && !self.translated.contains(&(id,url.clone())) {
             if let Some(v)=self.tabs.iter().find(|t|t.id==id&&t.generation==generation).and_then(|t|t.view.as_ref()){
                 let p=self.proxy.clone();let u=url.clone();let _=v.evaluate_script_with_callback("document.documentElement.lang || ''",move|result|{let lang=serde_json::from_str::<String>(&result).unwrap_or_default();let _=p.send_event(Msg::Language(id,generation,u.clone(),lang));});
             }
         }
-        self.save();self.sync();
+        self.poll_metadata();self.request_cosmetic(id);self.save();self.sync();
     }
     fn auto_translate(&mut self,id:u64,generation:u64,url:String,lang:String){
         if self.locked{return}
@@ -633,26 +845,28 @@ impl Browser {
 pub fn run() -> Result<(),Box<dyn std::error::Error>> {
     // Initialize the Windows Runtime on the UI STA for Windows Hello.
     let _=unsafe{windows::Win32::System::WinRT::RoInitialize(windows::Win32::System::WinRT::RO_INIT_SINGLETHREADED)};
-    let event_loop=EventLoopBuilder::<Msg>::with_user_event().build(); let proxy=event_loop.create_proxy();
-    let icon=Icon::from_rgba(include_bytes!("../assets/icon.rgba").to_vec(),64,64).ok();
-    let window=WindowBuilder::new().with_title("Z Browser").with_visible(false).with_decorations(false).with_theme(Some(Theme::Dark)).with_window_icon(icon).with_inner_size(LogicalSize::new(1280.0,800.0)).with_min_inner_size(LogicalSize::new(720.0,460.0)).build(&event_loop)?;
     let args:Vec<String>=std::env::args().skip(1).collect();let private=args.iter().any(|a|a=="--incognito");
     // Named mutex distinguishes the main session from independent URL/tear-off windows.
-    #[link(name="kernel32")]extern "system"{fn CreateMutexW(attr:*const std::ffi::c_void,owner:i32,name:*const u16)->isize;fn GetLastError()->u32;}
+    #[link(name="kernel32")]extern "system"{fn CreateMutexW(attr:*const std::ffi::c_void,owner:i32,name:*const u16)->isize;fn GetLastError()->u32;fn CloseHandle(h:isize)->i32;}
     let name:Vec<u16>="Local\\ZBrowserPrimarySession".encode_utf16().chain(Some(0)).collect();
-    let secondary=if private{false}else{unsafe{let h=CreateMutexW(std::ptr::null(),0,name.as_ptr());h==0||GetLastError()==183}};
+    let secondary=if private{false}else{unsafe{let h=CreateMutexW(std::ptr::null(),0,name.as_ptr());let already=h==0||GetLastError()==183;if already&&h!=0{CloseHandle(h);}already}};
     let external=args.iter().find(|a|web_url(a)||a.as_str()==HOME).cloned();
     let detached=args.iter().any(|a|a=="--new-window");
     let autostart=args.iter().any(|a|a=="--autostart")&&!private&&!detached;
     if autostart&&secondary{return Ok(())}
     let root=PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_else(||std::env::temp_dir().into_os_string())).join("ZBrowser");
+    if secondary&&!private&&!detached{if let Some(url)=external.as_ref().filter(|u|web_url(u)){crate::external_links::queue(&root,url)?;crate::transfer::allow_primary_foreground();return Ok(())}}
+    let event_loop=EventLoopBuilder::<Msg>::with_user_event().build(); let proxy=event_loop.create_proxy();
+    let icon=Icon::from_rgba(include_bytes!("../assets/icon.rgba").to_vec(),64,64).ok();
+    let window=WindowBuilder::new().with_title("Z Browser").with_visible(false).with_decorations(false).with_theme(Some(Theme::Dark)).with_window_icon(icon).with_inner_size(LogicalSize::new(1280.0,800.0)).with_min_inner_size(LogicalSize::new(720.0,460.0)).build(&event_loop)?;
     fs::create_dir_all(&root)?; let file=root.join("profile.json");
     let mut profile: Profile = if private{Profile::default()}else{fs::read(&file).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default()};
     if profile.theme_revision<2{profile.site_theme="dark".into();profile.theme_revision=2;}
     if let Some((_,encoded))=profile.avatar.split_once(','){if let Ok(bytes)=STANDARD.decode(encoded){if let Ok(normalized)=crate::avatar::normalize(&bytes){profile.avatar=normalized;}}}
-    profile.downloads.retain(|d|!d.path.to_ascii_lowercase().ends_with(".crx"));for d in &mut profile.downloads{if matches!(d.state.as_str(),"loading"|"paused"){d.state="failed".into();}}
+    profile.downloads.retain(|d|!d.path.to_ascii_lowercase().ends_with(".crx"));for d in &mut profile.downloads{if matches!(d.state.as_str(),"loading"|"paused"|"verifying"|"interrupted"){d.state="failed".into();d.detail="Предыдущий сеанс завершился без подтверждения файла.".into();}else if d.state=="complete"&&fs::metadata(&d.path).err().map(|e|e.kind()==std::io::ErrorKind::NotFound).unwrap_or(false){d.state="missing".into();d.detail="Файл перемещён или удалён.".into();}}
     if !private && profile.sidebar_revision==0 {if !profile.sidebar.contains(&"donate".to_string()){let i=profile.sidebar.iter().position(|k|k=="settings").unwrap_or(profile.sidebar.len());profile.sidebar.insert(i,"donate".into());}profile.sidebar_revision=1;}
     if profile.sidebar_revision<2{if !profile.sidebar.iter().any(|k|k=="lock_browser"){let i=profile.sidebar.iter().position(|k|k=="donate"||k=="settings").unwrap_or(profile.sidebar.len());profile.sidebar.insert(i,"lock_browser".into());}profile.sidebar_revision=2;}
+    if profile.download_revision==0{profile.ask_download=true;profile.download_revision=1;}
     if profile.sound_revision==0{profile.sound_pack="ceramic".into();profile.sound_revision=1;}
     let (lock_enabled,locked)=crate::lock::state(&root.join("browser-lock.json"));
     std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR",if theme_is_dark(&profile.theme){"FF101010"}else{"FFFFFFFF"});
@@ -694,46 +908,55 @@ pub fn run() -> Result<(),Box<dyn std::error::Error>> {
     // WebView2 silently ignores InPrivate on ancient versions; never open a private browsing page there.
     if private{let mut v=PWSTR::null();unsafe{shell.environment().BrowserVersionString(&mut v)?;}let version=take_pwstr(v);if version.split('.').next().and_then(|s|s.parse::<u32>().ok()).unwrap_or(0)<101{return Err("Обнови WebView2 Runtime для режима инкогнито".into());}}
     configure_view(&shell,&profile.theme,false);
-    let mut initial=vec![Tab{opener:None,id:1,url:HOME.into(),title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false}];
-    if !secondary&&!detached&&profile.restore_session{for e in profile.open_tabs.iter().filter(|e|web_url(&e.url)).take(MAX_TABS-1){initial.push(Tab{opener:None,id:initial.len() as u64+1,url:e.url.clone(),title:e.title.clone(),view:None,used:Instant::now(),pinned:e.pinned,generation:0,muted:false,audible:false});}}
+    let mut initial=vec![Tab {favicon:String::new(),opener:None,id:1,url:HOME.into(),title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false}];
+    if !secondary&&!detached&&profile.restore_session{for e in profile.open_tabs.iter().filter(|e|web_url(&e.url)).take(MAX_TABS-1){initial.push(Tab {favicon:String::new(),opener:None,id:initial.len() as u64+1,url:e.url.clone(),title:e.title.clone(),view:None,used:Instant::now(),pinned:e.pinned,generation:0,muted:false,audible:false});}}
     let next=initial.len() as u64+1;
     let ad_settings=Rc::new(RefCell::new(profile.ad.clone()));
+    let ad_engine=Rc::new(RefCell::new(crate::adfilter::engine(&crate::adfilter::cached(&root))));
     let download_settings=Rc::new(RefCell::new((profile.download_dir.clone(),profile.ask_download)));
     let autostart_registered=!private&&crate::autostart::registered();
-    let mut b=Browser{autostart_registered,tabs:initial,active:1,next,shell,context,_shell_context:shell_context,extension_view:None,extensions:Rc::new(RefCell::new(Vec::new())),downloads_live:Rc::new(RefCell::new(Vec::new())),download_settings,consent:None,profile,file,window,proxy,panel:String::new(),theme_policy,status:String::new(),focused:true,dirty:false,private,chat:None,chat_open:false,ad_settings,blocked:Rc::new(Cell::new(0)),ad_errors:false,last_private:None,translated:HashSet::new(),last_restore:None,secondary,oauth_busy:false,locked,lock_enabled,last_unlock:None,download_notice:None,overlay_rects:Vec::new(),zoom_notice:None,pending_transfer:None,installing:false,exit_after_transfer:false,modal_open:false};
-    if !b.locked{if let Some(url)=external{b.navigate(&url);}}
+    let mut b=Browser{autostart_registered,tabs:initial,active:1,next,shell,context,_shell_context:shell_context,extension_view:None,extensions:Rc::new(RefCell::new(Vec::new())),downloads_live:Rc::new(RefCell::new(Vec::new())),download_settings,download_dialogs:Default::default(),download_reviews:Default::default(),active_download_review:None,consent:None,profile,file,window,proxy,panel:String::new(),theme_policy,status:String::new(),focused:true,dirty:false,private,chat:None,chat_open:false,ad_settings,blocked:Rc::new(Cell::new(0)),ad_errors:false,ad_engine,ad_list_count:0,ad_updating:false,picker:None,last_private:None,translated:HashSet::new(),last_restore:None,secondary,oauth_busy:false,locked,lock_enabled,last_unlock:None,download_notice:None,overlay_rects:Vec::new(),zoom_notice:None,pending_transfer:None,installing:false,exit_after_transfer:false,modal_open:false};
+    if let Some(url)=external{if !b.locked{b.navigate(&url);}else if !private&&web_url(&url){let _=crate::external_links::queue(b.root(),&url);}}
+    b.update_filters();
+    if !private&&!secondary{std::thread::spawn(default_browser::repair_if_registered);}
     b.dirty=!private&&!secondary;b.save();b.refresh();
-    if !private{crate::transfer::register(b.parent_hwnd());}
+    if !private{crate::transfer::register(b.parent_hwnd());if !secondary{crate::transfer::register_primary(b.parent_hwnd());}}
     if splash.is_none(){b.window.set_visible(true);if start_minimized{b.window.set_minimized(true);}}
     if detached {#[link(name="user32")]extern "system"{fn SetForegroundWindow(hwnd:isize)->i32;fn GetAncestor(hwnd:isize,flags:u32)->isize;fn BringWindowToTop(hwnd:isize)->i32;}unsafe{let h=GetAncestor(b.shell.hwnd().0 as isize,2);BringWindowToTop(h);SetForegroundWindow(h);}}
     #[link(name="user32")]extern "system"{fn GetAsyncKeyState(key:i32)->i16;}
     let mut chord=false;let mut restore_chord=false;let mut downloads_chord=false;let mut click_was=false;let mut esc_was=false;
     let mut last_tick=Instant::now();let mut last_system_dark=theme_is_dark(&b.profile.theme);
-    let mut last_audio=Instant::now();
+    let mut last_audio=Instant::now();let mut last_cosmetic=Instant::now();let mut last_filter_update=Instant::now();
     let mut last_zoom=Instant::now();
     let mut last_lock_check=Instant::now();
     let mut splash_fade:Option<Instant>=None;
     event_loop.run(move |event,_,flow| {
         *flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(if b.focused||splash.is_some(){35}else{250}));
-        if last_lock_check.elapsed()>=Duration::from_millis(250){last_lock_check=Instant::now();b.update_lock_state();b.poll_transfer();if b.exit_after_transfer{*flow=ControlFlow::Exit;return;}}
+        if last_lock_check.elapsed()>=Duration::from_millis(250){last_lock_check=Instant::now();b.update_lock_state();b.poll_transfer();b.poll_external();if b.exit_after_transfer{b.cancel_download_type_reviews();*flow=ControlFlow::Exit;return;}}
         match event {
             Event::WindowEvent{event,window_id,..} if window_id==b.window.id()=>match event {
-                WindowEvent::CloseRequested=>{b.dirty=true;b.save();*flow=ControlFlow::Exit;},
+                WindowEvent::CloseRequested=>{b.cancel_download_type_reviews();b.dirty=true;b.save();*flow=ControlFlow::Exit;},
                 WindowEvent::Resized(_)|WindowEvent::ScaleFactorChanged{..}=>b.layout(),
+                WindowEvent::Moved(_)=>b.notify_webview_positions(),
                 WindowEvent::Focused(f)=>{b.focused=f;b.memory();}, _=>{}
             },
-            Event::UserEvent(Msg::Ui(s))=>{if let Ok(c)=serde_json::from_str::<Command>(&s){if c.action=="window_close" {b.dirty=true;b.save();*flow=ControlFlow::Exit;}else{b.command(c);}}},
+            Event::UserEvent(Msg::Ui(s))=>{if let Ok(c)=serde_json::from_str::<Command>(&s){if c.action=="window_close" {b.cancel_download_type_reviews();b.dirty=true;b.save();*flow=ControlFlow::Exit;}else{b.command(c);}}},
             Event::UserEvent(Msg::ExtensionChanged(msg))=>{b.status=msg;b.refresh_extensions();b.sync();b.notify();},
             Event::UserEvent(Msg::CrxRequest(id))=>b.crx_request(id),
             Event::UserEvent(Msg::CrxReady(result))=>b.crx_ready(result),
             Event::UserEvent(Msg::DownloadChanged)=>{b.sync();},
-            Event::UserEvent(Msg::DownloadStarted(id))=>{b.show_download_notice(id);},
+            Event::UserEvent(Msg::DownloadSecurity)=>{b.poll_download_type_review();},
+            Event::UserEvent(Msg::DownloadDialog)=>{let task=b.download_dialogs.borrow_mut().pop_front();if let Some(task)=task{task(&b.window);}},
+            Event::UserEvent(Msg::DownloadStarted(id))=>{if b.panel!="downloads"&&!b.locked{b.show_download_notice(id);}else{b.refresh();}},
             Event::UserEvent(Msg::OAuth(result))=>{b.oauth_busy=false;match result{Ok((name,avatar,provider,email))=>{b.profile.google_email=email;b.profile.display_name=name;b.profile.avatar=avatar;b.profile.provider=provider;b.dirty=true;},Err(e)=>b.status=e}b.save();b.sync();},
             Event::UserEvent(Msg::Popup(u,background))=>{if b.locked{return}if background{b.add_background(u);}else{b.add(u);}b.dirty=true;b.save();b.refresh();},
             Event::UserEvent(Msg::Link(id,generation,u,background,request))=>b.open_link(id,generation,u,background,request),
             Event::UserEvent(Msg::Loaded(id,generation,u))=>b.loaded(id,generation,u),
             Event::UserEvent(Msg::Language(id,generation,url,lang))=>b.auto_translate(id,generation,url,lang),
-            Event::UserEvent(Msg::Title(id,generation,title))=>{if let Some(t)=b.tabs.iter_mut().find(|t|t.id==id && t.generation==generation && t.view.is_some()){t.title=title.chars().take(200).collect();if let Some(e)=b.profile.history.iter_mut().find(|e|e.url==t.url){e.title=t.title.clone();b.dirty=true;}}b.save();b.sync();},
+            Event::UserEvent(Msg::Title(id,generation,_title))=>{if b.tabs.iter().any(|t|t.id==id&&t.generation==generation&&t.view.is_some()){b.poll_metadata();}},
+            Event::UserEvent(Msg::FiltersReady(bytes,count))=>{if !bytes.is_empty(){let mut engine=crate::adfilter::engine("");if engine.deserialize(&bytes).is_ok(){*b.ad_engine.borrow_mut()=engine;}}b.ad_list_count=count;b.ad_updating=false;let ids:Vec<_>=b.tabs.iter().filter(|t|t.view.is_some()).map(|t|t.id).collect();for id in ids{b.request_cosmetic(id);}b.sync();},
+            Event::UserEvent(Msg::Cosmetic(id,generation,url,classes,ids))=>b.apply_cosmetic(id,generation,&url,classes,ids),
+            Event::UserEvent(Msg::Pick(id,generation,url,token,selector))=>b.accept_picker(id,generation,&url,&token,&selector),
             _=>{}
         }
         // Do not fade the startup window until the local shell is ready. A timeout
@@ -749,7 +972,10 @@ pub fn run() -> Result<(),Box<dyn std::error::Error>> {
             #[link(name="user32")]extern "system"{fn SetForegroundWindow(hwnd:isize)->i32;fn GetAncestor(hwnd:isize,flags:u32)->isize;}
             unsafe{SetForegroundWindow(GetAncestor(b.shell.hwnd().0 as isize,2));}
         }
-        if last_audio.elapsed()>=Duration::from_millis(750){last_audio=Instant::now();b.poll_audio();b.poll_downloads();b.poll_vault_consent();b.update_notice();}
+        if !matches!(*flow,ControlFlow::Exit){b.poll_download_type_review();}
+        if last_audio.elapsed()>=Duration::from_millis(750){last_audio=Instant::now();b.poll_audio();b.poll_metadata();b.poll_downloads();b.poll_vault_consent();b.update_notice();}
+        if last_cosmetic.elapsed()>=Duration::from_secs(3){last_cosmetic=Instant::now();if b.focused&&!b.locked{b.request_cosmetic(b.active);}}
+        if last_filter_update.elapsed()>=Duration::from_secs(3600){last_filter_update=Instant::now();b.update_filters();}
         if b.focused&&!b.locked&&last_zoom.elapsed()>=Duration::from_millis(150){last_zoom=Instant::now();b.poll_zoom();}
         if last_tick.elapsed()>=Duration::from_secs(15){last_tick=Instant::now();if b.profile.auto_sleep{b.discard(false);}let dark=theme_is_dark(&b.profile.theme);if b.profile.theme=="system"&&dark!=last_system_dark{b.apply_theme();b.sync();}last_system_dark=dark;}
         let down=|k|unsafe{GetAsyncKeyState(k)<0};let foreground=!b.locked&&!b.modal_open&&b.is_foreground();let pressed=foreground&&down(0x11)&&down(0x10)&&down(0x4e);if pressed&&!chord{b.launch_private();b.sync();}chord=pressed;let restore_pressed=foreground&&down(0x11)&&down(0x10)&&down(0x54);if restore_pressed&&!restore_chord{b.restore(0);b.save();b.refresh();}restore_chord=restore_pressed;let jp=foreground&&down(0x11)&&down(0x4a);if jp&&!downloads_chord&&b.panel!="downloads"{b.panel="downloads".into();b.refresh();}downloads_chord=jp;

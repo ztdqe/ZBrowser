@@ -1,0 +1,43 @@
+/target/
+/dist/
+/release-out/
+/.vs/
+/.idea/
+/.vscode/
+*.pdb
+*.ilk
+*.tmp
+*.log
+*.exe
+*.msi
+*.zip
+*.sha256
+.env
+.env.*
+**/client_secret*.json
+**/oauth.json
+**/oauth.local.json
+**/profile.json
+**/passwords.dpapi
+**/browser-lock.json
+**/WebView2/
+**/WebView2-Private/
+**/Interface/
+**/EBWebView/
+**/User Data/
+**/Cookies
+**/Login Data
+**/History
+*.csv
+*.pfx
+*.p12
+*.pem
+*.key
+# Cargo.lock SHOULD be committed for this executable project.
+!Cargo.lock
+
+__pycache__/
+*.pyc
+
+**/AdFilters/
+**/ExternalLinks/

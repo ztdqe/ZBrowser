@@ -3,14 +3,12 @@
 </p>
 
 # Z Browser
- <img width="1919" height="1079" alt="image" src="https://github.com/user-attachments/assets/2c6dec8d-d8d5-4fdb-b04f-0b7f3521a686" /> <img width="658" height="228" alt="image" src="https://github.com/user-attachments/assets/4eff1363-61b7-4eaf-96dc-a16b4db13583" />
-
 
 **Минималистичный браузер для Windows · by ztdqe**
 
-Версия **0.3.10 Beta** · Rust + Wry + Microsoft Edge WebView2 · Windows x64
+Версия **0.3.11 Beta** · Rust + Wry + Microsoft Edge WebView2 · Windows x64
 
-Z Browser — самостоятельная оболочка браузера на Rust с движком Chromium через WebView2. Главное преимущество которого, малое потребление оперативной памяти, Чёрно-белый интерфейс, привычная работа с вкладками и автоматическая выгрузка неактивных страниц. Это независимый экспериментальный проект, не продукт Microsoft, Google или Opera.
+Z Browser — самостоятельная оболочка браузера на Rust с движком Chromium через WebView2. Чёрно-белый интерфейс, привычная работа с вкладками и автоматическая выгрузка неактивных страниц. Это независимый экспериментальный проект, не продукт Microsoft, Google или Opera.
 
 ## Возможности
 
@@ -26,7 +24,7 @@ Z Browser — самостоятельная оболочка браузера �
 
 ## Установка
 
-После появления проверенной сборки в **Releases** скачай `ZBrowser-0.3.10-windows-x64.zip`, распакуй и запусти `Z Browser.exe`. Rust и Visual Studio пользователям не нужны. BUILD.bat предназначен только для разработчиков. Нужен актуальный [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Целевая платформа — Windows 10/11 x64; Пока приложение не подписано цифровой подписью, поэтому Windows может показывать предупреждение.
+После появления проверенной сборки в **Releases** скачай `ZBrowser-0.3.11-windows-x64.zip`, распакуй и запусти `Z Browser.exe`. Rust и Visual Studio пользователям не нужны. EXE запускается без консоли: вместо неё появляется компактная анимированная заставка. BUILD.bat предназначен только для разработчиков. Нужен актуальный [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Целевая платформа — Windows 10/11 x64; перед публичным выпуском следует проверить обе системы. Пока приложение не подписано цифровой подписью, поэтому Windows может показывать предупреждение. Не отключай системную защиту ради запуска неизвестного EXE.
 
 ## Сборка из исходников
 
@@ -35,7 +33,7 @@ Z Browser — самостоятельная оболочка браузера �
 На Windows запусти `BUILD.bat` (может предложить установку Rust и Microsoft C++ Build Tools). После успешной сборки EXE будет в `dist/`. Для ручной сборки в Developer PowerShell for VS с Rust MSVC:
 
 ```powershell
-cargo generate-lockfile # только если Cargo.lock отсутствует
+cargo generate-lockfile # если Cargo.lock отсутствует или устарел
 cargo build --locked --release --target x86_64-pc-windows-msvc
 ```
 
@@ -43,7 +41,7 @@ GitHub Actions автоматически проверяет исходники 
 
 ## Google-профиль
 
-В этой публичной сборке OAuth-секреты не встраиваются. Для экспериментального входа загрузи собственный JSON клиента **Desktop app** в настройках профиля; вход выполняется во внешнем Microsoft Edge через PKCE и локальный callback. Если OAuth-проект находится в тестовом режиме, добавь аккаунт к разрешённым тестовым пользователям. Синхронизации паролей/закладок Chrome нет. Локальный профиль работает без регистрации. Общедоступный вход одним нажатием требует отдельной настройки и проверки.
+В этой публичной сборке OAuth-секреты не встраиваются. Для экспериментального входа загрузи собственный JSON клиента **Desktop app** в настройках профиля; вход выполняется во внешнем Microsoft Edge через PKCE и локальный callback. Если OAuth-проект находится в тестовом режиме, добавь аккаунт к разрешённым тестовым пользователям. Синхронизации паролей/закладок Chrome нет. Локальный профиль работает без регистрации. Общедоступный вход одним нажатием требует отдельной настройки и проверки перед выпуском.
 
 ## Ограничения бета-версии
 
@@ -54,3 +52,11 @@ GitHub Actions автоматически проверяет исходники 
 ## Поддержка разработки
 
 [DonationAlerts / ztdqe](https://www.donationalerts.com/r/ztdqe)
+
+### 0.3.11
+
+Новый фильтр рекламы загружает EasyList, EasyPrivacy и RU AdList после запуска при включённом блокировщике. После первой загрузки списков обнови уже открытые страницы. Ручное скрытие элементов доступно через щит. Скриптовые фильтры и некоторые рекламные форматы не поддерживаются. Внешние ссылки направляются в главное обычное окно; при полной панели вкладок или блокировке ожидают освобождения места/разблокировки. Перетаскивание скачанного файла выполняет копирование, а не удаление оригинала.
+
+### Downloads (0.3.11 revision 5)
+
+Z Browser uses its own download progress and history UI and no longer opens the default WebView2 download panel from any button. For EXE/MSI/MSIX saves from HTTPS pages, supported WebView2 runtimes can delegate the file-type warning to Z's own confirmation dialog. The user must approve each file explicitly; cancellation or closing/locking the browser denies the pending request. This replaces only the file-type decision for that operation, not SmartScreen or Windows antivirus. Other file types, older runtimes and other security mechanisms may still show runtime or OS warnings. Network interruptions can resume when WebView2 permits it. The “Обновить статус” button refreshes the real state; only engine-confirmed completed files can be opened or dragged. A file already on disk is not proof of completion. Reported security/policy blocks remain blocked. A downloading tab cannot be closed or detached until the operation finishes or is cancelled.
