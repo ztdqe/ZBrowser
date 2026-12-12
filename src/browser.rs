@@ -6,7 +6,7 @@ use webview2_com::{WebResourceRequestedEventHandler, take_pwstr, Microsoft::Web:
 use windows::{core::{PCWSTR,PWSTR,w,Interface},Win32::System::Com::IStream};
 use zeroize::Zeroizing;
 use std::{fs, path::PathBuf, time::{Duration, Instant}};
-use tao::{dpi::LogicalSize, event::{Event, WindowEvent}, event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy}, window::{Icon, Theme, Window, WindowBuilder, ResizeDirection}};
+use tao::{dpi::LogicalSize, event::{Event, WindowEvent}, event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy}, window::{Fullscreen, Icon, Theme, Window, WindowBuilder, ResizeDirection}};
 use url::Url;
 use wry::dpi::{PhysicalPosition, PhysicalSize};
 use wry::{MemoryUsageLevel, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder, WebViewExtWindows, WebViewBuilderExtWindows};
@@ -16,7 +16,9 @@ const SIDE: f64 = 54.0;
 const DRAWER: f64 = 340.0;
 const LINK_ROUTING: &str = include_str!("../assets/link-routing.js");
 const SEARCH_THEME: &str = include_str!("../assets/search-theme.js");
-const SLEEP: Duration = Duration::from_secs(600);
+const MEMORY_GUARD: &str = include_str!("../assets/memory-guard.js");
+const VIDEO_PIP: &str = include_str!("../assets/video-pip.js");
+const DONATE: &str = "https://pay.cloudtips.ru/p/2ae9578e";
 const HOME: &str = "z://newtab";
 const UI: &str = include_str!("../assets/shell.html");
 const MAX_TABS: usize = 100;
@@ -30,10 +32,27 @@ struct AdSettings { enabled: bool, exceptions: Vec<String>, custom:std::collecti
 impl Default for AdSettings { fn default()->Self { Self{enabled:true,exceptions:Vec::new(),custom:Default::default()} } }
 fn default_shortcuts()->Vec<Entry>{[("YouTube","https://www.youtube.com/"),("Roblox","https://www.roblox.com/"),("GitHub","https://github.com/"),("Google","https://www.google.com/")].iter().map(|(title,url)|Entry{title:title.to_string(),url:url.to_string(),folder:String::new(),visited:0,pinned:false}).collect()}
 fn default_sidebar()->Vec<String>{["quick","bookmarks","history","ads","chat","private","lock_browser","donate","settings"].iter().map(|s|s.to_string()).collect()}
+#[derive(Clone, Serialize, Deserialize)]
+struct SessionTab { title:String, url:String, #[serde(default)] pinned:bool, #[serde(default)] muted:bool, #[serde(default)] favicon:String }
+impl SessionTab {
+    fn restored_icon(&self)->String { if self.favicon.len()<=16384 && self.favicon.starts_with("data:image/png;base64,"){self.favicon.clone()}else{String::new()} }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
-struct Profile { bookmarks: Vec<Entry>, history: Vec<Entry>, auto_sleep: bool, open_tabs: Vec<Entry>, shortcuts: Vec<Entry>, sidebar: Vec<String>, sidebar_hidden: bool, ad: AdSettings, tab_sounds: bool, auto_translate_sites: Vec<String>, theme: String, startup_animation: bool, password_save: bool, closed: Vec<Entry>, site_theme: String, #[serde(default)] theme_revision: u8, startup_minimized: bool, restore_session: bool, site_exceptions: Vec<String>, #[serde(default)] site_forced: Vec<String>, animations: String, display_name: String, avatar: String, provider: String, sound_pack: String, sound_volume: u8, #[serde(default)] sound_revision: u8, zoom: std::collections::HashMap<String,f64>, #[serde(default)] download_dir: String, ask_download: bool, #[serde(default)] download_revision:u8, downloads: Vec<DownloadRecord>, #[serde(default)] google_email: String, #[serde(default)] sidebar_revision: u8 }
-impl Default for Profile {fn default()->Self{Self{bookmarks:Vec::new(),history:Vec::new(),auto_sleep:false,open_tabs:Vec::new(),shortcuts:default_shortcuts(),sidebar:default_sidebar(),sidebar_hidden:false,ad:AdSettings::default(),tab_sounds:true,auto_translate_sites:Vec::new(),theme:"dark".into(),startup_animation:true,password_save:true,closed:Vec::new(),site_theme:"dark".into(),theme_revision:2,startup_minimized:false,restore_session:true,site_exceptions:Vec::new(),site_forced:Vec::new(),animations:"full".into(),display_name:String::new(),avatar:String::new(),provider:String::new(),sound_pack:"ceramic".into(),sound_volume:65,sound_revision:1,zoom:Default::default(),download_dir:String::new(),ask_download:true,download_revision:1,downloads:Vec::new(),google_email:String::new(),sidebar_revision:0}}}
+struct Profile { bookmarks: Vec<Entry>, history: Vec<Entry>, auto_sleep: bool, memory_mode: String, last_active_index: Option<usize>, open_tabs: Vec<SessionTab>, shortcuts: Vec<Entry>, sidebar: Vec<String>, sidebar_hidden: bool, ad: AdSettings, tab_sounds: bool, auto_translate_sites: Vec<String>, theme: String, startup_animation: bool, password_save: bool, closed: Vec<Entry>, site_theme: String, #[serde(default)] theme_revision: u8, startup_minimized: bool, restore_session: bool, site_exceptions: Vec<String>, #[serde(default)] site_forced: Vec<String>, animations: String, display_name: String, avatar: String, provider: String, sound_pack: String, sound_volume: u8, #[serde(default)] sound_revision: u8, zoom: std::collections::HashMap<String,f64>, #[serde(default)] download_dir: String, ask_download: bool, #[serde(default)] download_revision:u8, downloads: Vec<DownloadRecord>, #[serde(default)] google_email: String, #[serde(default)] sidebar_revision: u8 }
+impl Default for Profile {fn default()->Self{Self{bookmarks:Vec::new(),history:Vec::new(),auto_sleep:false,memory_mode:String::new(),last_active_index:None,open_tabs:Vec::new(),shortcuts:default_shortcuts(),sidebar:default_sidebar(),sidebar_hidden:false,ad:AdSettings::default(),tab_sounds:true,auto_translate_sites:Vec::new(),theme:"dark".into(),startup_animation:true,password_save:true,closed:Vec::new(),site_theme:"dark".into(),theme_revision:2,startup_minimized:false,restore_session:true,site_exceptions:Vec::new(),site_forced:Vec::new(),animations:"full".into(),display_name:String::new(),avatar:String::new(),provider:String::new(),sound_pack:"ceramic".into(),sound_volume:65,sound_revision:1,zoom:Default::default(),download_dir:String::new(),ask_download:true,download_revision:1,downloads:Vec::new(),google_email:String::new(),sidebar_revision:0}}}
+// Limit the native PNG before decoding and store only a small local thumbnail.
+fn favicon_png(stream:&IStream)->Option<String>{
+    let mut bytes=Vec::new();let mut chunk=[0u8;4096];
+    loop {let mut read=0u32;let hr=unsafe{stream.Read(chunk.as_mut_ptr().cast(),chunk.len() as u32,Some(&mut read))};
+        if hr.is_err()||read as usize>chunk.len(){return None;}
+        bytes.extend_from_slice(&chunk[..read as usize]);if bytes.len()>256*1024{return None;}if read==0||hr.0==1{break;}
+    }
+    let mut reader=image::ImageReader::with_format(std::io::Cursor::new(bytes),image::ImageFormat::Png);
+    let mut limits=image::Limits::default();limits.max_image_width=Some(1024);limits.max_image_height=Some(1024);limits.max_alloc=Some(8*1024*1024);reader.limits(limits);
+    let img=reader.decode().ok()?.thumbnail(32,32);let mut out=std::io::Cursor::new(Vec::new());img.write_to(&mut out,image::ImageFormat::Png).ok()?;
+    Some(format!("data:image/png;base64,{}",STANDARD.encode(out.into_inner())))
+}
 fn now_ms()->u64{std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64}
 // Native WebView2 preference is independent of Chromium's optional auto-dark paint mode.
 #[derive(Clone,PartialEq,Eq)]
@@ -47,7 +66,7 @@ impl ThemePolicy {
 // of it can make dark text/icons or transparent regions unreadable.
 fn native_theme_site(url:&str)->bool{
     let h=host(url);let within=|d:&str|h==d||h.ends_with(&format!(".{d}"));
-    (h=="www.roblox.com"||h=="roblox.com")||within("youtube.com")||within("chatgpt.com")||
+    (h=="www.roblox.com"||h=="roblox.com")||within("youtube.com")||within("chatgpt.com")||within("cloudtips.ru")||
     (h.starts_with("www.google.")&&Url::parse(url).map(|u|u.path()=="/search").unwrap_or(false))
 }
 fn theme_is_dark(theme:&str)->bool{
@@ -82,6 +101,20 @@ fn attach_page_theme(v:&WebView,policy:Rc<RefCell<ThemePolicy>>,url:&str){
     let mut token=0i64;let _=unsafe{web.add_NavigationStarting(&handler,&mut token)};
 }
 fn host(url:&str)->String{Url::parse(url).ok().and_then(|u|u.host_str().map(|h|h.to_ascii_lowercase())).unwrap_or_default()}
+fn protected_media_host(url:&str)->bool {
+    let h=host(url);
+    let domains=["youtube.com","youtu.be","music.yandex.ru","music.yandex.com","music.yandex.by","music.yandex.kz","spotify.com","soundcloud.com","vk.com","vkvideo.ru","twitch.tv","discord.com","discordapp.com","telegram.org","web.telegram.org","chatgpt.com","openai.com","meet.google.com","teams.microsoft.com","zoom.us","drive.google.com","docs.google.com","mail.google.com","outlook.live.com","notion.so","figma.com","cloudtips.ru"];
+    domains.iter().any(|d|h==*d||h.ends_with(&format!(".{d}")))
+}
+fn realtime_host(url:&str)->bool {
+    let h=host(url);
+    let domains=["youtube.com","youtu.be","music.yandex.ru","music.yandex.com","music.yandex.by","music.yandex.kz","spotify.com","soundcloud.com","vk.com","vkvideo.ru","twitch.tv","discord.com","discordapp.com","telegram.org","meet.google.com","teams.microsoft.com","zoom.us"];
+    domains.iter().any(|d|h==*d||h.ends_with(&format!(".{d}")))
+}
+fn allow_native_drop(view:&WebView,allow:bool){
+    // Do not install Wry's custom file-drop handler: it replaces the native HTML drop target.
+    if let Ok(c)=view.controller().cast::<ICoreWebView2Controller4>(){let _=unsafe{c.SetAllowExternalDrop(allow)};}
+}
 fn allowed_ad(a:&AdSettings,h:&str)->bool{a.enabled&&!a.exceptions.iter().any(|e|h==e||h.ends_with(&format!(".{e}")))}
 type AdEngine=Rc<RefCell<adblock::Engine>>;
 fn attach_ad_filter(view:&WebView, settings:Rc<RefCell<AdSettings>>, site:Rc<RefCell<String>>, blocked:Rc<Cell<u64>>, engine:AdEngine)->windows::core::Result<()> {
@@ -233,6 +266,7 @@ fn attach_accelerators(view:&WebView,proxy:EventLoopProxy<Msg>){
     let controller=view.controller();let handler=webview2_com::AcceleratorKeyPressedEventHandler::create(Box::new(move|_,args|{let Some(a)=args else{return Ok(())};unsafe{
         let mut kind=COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN;let mut key=0u32;a.KeyEventKind(&mut kind)?;a.VirtualKey(&mut key)?;
         if kind!=COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN{return Ok(())}
+        if key==0x7a{let mut status=COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();a.PhysicalKeyStatus(&mut status)?;a.SetHandled(true)?;if !status.WasKeyDown.as_bool(){let _=proxy.send_event(Msg::Ui(r#"{"action":"fullscreen"}"#.into()));}return Ok(())}
         #[link(name="user32")]extern "system"{fn GetAsyncKeyState(key:i32)->i16;}
         if GetAsyncKeyState(0x11)<0&&GetAsyncKeyState(0x12)>=0 {let shift=GetAsyncKeyState(0x10)<0;let action=match(key,shift){(0x54,true)=>"restore",(0x30,false)=>"zoom_reset",(0x4a,false)=>"open_downloads",_=>""};if !action.is_empty(){a.SetHandled(true)?;let _=proxy.send_event(Msg::Ui(serde_json::json!({"action":action}).to_string()));}}
         Ok(())
@@ -242,14 +276,14 @@ fn attach_accelerators(view:&WebView,proxy:EventLoopProxy<Msg>){
 #[derive(Deserialize)]
 struct Command { action: String, #[serde(default)] value: String, #[serde(default)] id: u64 }
 #[derive(Debug)]
-enum Msg { Ui(String), Loaded(u64, u64, String), Title(u64, u64, String), Popup(String, bool), Link(u64,u64,String,bool,String), Language(u64,u64,String,String), OAuth(Result<(String,String,String,String),String>), ExtensionChanged(String), DownloadChanged, DownloadDialog, DownloadSecurity, DownloadStarted(u64), CrxRequest(String), CrxReady(Result<crate::extensions::Package,String>), FiltersReady(Vec<u8>,usize), Cosmetic(u64,u64,String,Vec<String>,Vec<String>), Pick(u64,u64,String,String,String) }
-struct Tab { favicon:String, opener: Option<u64>, id: u64, url: String, title: String, view: Option<WebView>, used: Instant, pinned: bool, generation: u64, muted: bool, audible: bool }
+enum Msg { Favicon(u64,u64,String,String,String), PageFocus(u64,u64), FullscreenChanged(u64,u64), Ui(String), Loaded(u64, u64, String), Title(u64, u64, String), Popup(String, bool), Link(u64,u64,String,bool,String), Language(u64,u64,String,String), OAuth(Result<(String,String,String,String),String>), ExtensionChanged(String), DownloadChanged, DownloadDialog, DownloadSecurity, DownloadStarted(u64), CrxRequest(String), CrxReady(Result<crate::extensions::Package,String>), FiltersReady(Vec<u8>,usize), Cosmetic(u64,u64,String,Vec<String>,Vec<String>), Pick(u64,u64,String,String,String) }
+struct Tab { favicon:String, favicon_uri:String, opener: Option<u64>, id: u64, url: String, title: String, view: Option<WebView>, used: Instant, pinned: bool, generation: u64, muted: bool, audible: bool, guard: Rc<Cell<bool>>, media_guard: Rc<Cell<bool>>, visible: Cell<bool>, low: Cell<bool>, suspend_requested: Rc<Cell<bool>> }
 #[derive(Serialize)]
 struct TabUi { favicon:String, id: u64, title: String, url: String, sleeping: bool, pinned: bool, muted: bool, audible: bool }
 struct Browser {
     tabs: Vec<Tab>, active: u64, next: u64, shell: WebView, context: WebContext, _shell_context: WebContext, extension_view: Option<WebView>, extensions: Rc<RefCell<Vec<ICoreWebView2BrowserExtension>>>, downloads_live: Rc<RefCell<Vec<ActiveDownload>>>, download_settings: Rc<RefCell<(String,bool)>>, download_dialogs:DownloadDialogs, download_reviews:DownloadTypeReviews, active_download_review:Option<DownloadTypeReview>, consent: Option<(u64,String,String,windows_future::IAsyncOperation<windows::Security::Credentials::UI::UserConsentVerificationResult>)>,
     profile: Profile, file: PathBuf, window: Window, proxy: EventLoopProxy<Msg>, panel: String, theme_policy:Rc<RefCell<ThemePolicy>>,
-    autostart_registered: bool, status: String, focused: bool, dirty: bool, private: bool, chat: Option<WebView>, chat_open: bool, ad_settings: Rc<RefCell<AdSettings>>, blocked: Rc<Cell<u64>>, ad_errors: bool, ad_engine:AdEngine, ad_list_count:usize, ad_updating:bool, picker:Option<(u64,u64,String)>, last_private: Option<Instant>, translated: HashSet<(u64,String)>, last_restore: Option<Instant>, secondary: bool, oauth_busy: bool, locked: bool, lock_enabled: bool, last_unlock: Option<Instant>, download_notice: Option<(u64,Instant)>, overlay_rects: Vec<[i32;4]>, zoom_notice: Option<Instant>, pending_transfer: Option<(u64,PathBuf,Instant)>, installing: bool, exit_after_transfer: bool, modal_open: bool,
+    autostart_registered: bool, status: String, focused: bool, dirty: bool, private: bool, chat: Option<WebView>, chat_open: bool, ad_settings: Rc<RefCell<AdSettings>>, blocked: Rc<Cell<u64>>, ad_errors: bool, ad_engine:AdEngine, ad_list_count:usize, ad_updating:bool, picker:Option<(u64,u64,String)>, last_private: Option<Instant>, translated: HashSet<(u64,String)>, last_restore: Option<Instant>, secondary: bool, oauth_busy: bool, locked: bool, lock_enabled: bool, last_unlock: Option<Instant>, download_notice: Option<(u64,Instant)>, overlay_rects: Vec<[i32;4]>, zoom_notice: Option<Instant>, pending_transfer: Option<(u64,PathBuf,Instant)>, installing: bool, exit_after_transfer: bool, modal_open: bool, chrome_edit: bool, browser_fullscreen: bool, video_fullscreen: Option<u64>, suppress_video_fullscreen: Option<u64>, shell_hidden: Cell<bool>,
 }
 // Permit registered-style external URI schemes to reach the runtime's own confirmation dialog.
 // Local files, script URLs and sensitive Windows shell protocols remain disallowed.
@@ -373,16 +407,47 @@ impl Browser {
         else if let Some(id)=review_notice{if self.panel!="downloads"{self.show_download_notice(id);}}
         if changed{let n=self.downloads_live.borrow().iter().filter(|d|matches!(d.record.state.as_str(),"loading"|"verifying"|"interrupted")).count();if self.panel=="downloads"{let data=serde_json::json!({"records":self.download_list(),"count":n});let _=self.shell.evaluate_script(&format!("window.updateDownloads && window.updateDownloads({data})"));}else{let _=self.shell.evaluate_script(&format!("window.updateDownloadCount && window.updateDownloadCount({n})"));}}
     }
-    fn poll_metadata(&mut self){let mut changed=false;for t in &mut self.tabs{let Some(v)=&t.view else{continue};let Ok(url)=v.url()else{continue};if !web_url(&url){continue}let web=v.webview();let mut title=PWSTR::null();let mut favicon=PWSTR::null();unsafe{if web.DocumentTitle(&mut title).is_err(){title=PWSTR::null();}if let Ok(w)=web.cast::<ICoreWebView2_15>(){let _=w.FaviconUri(&mut favicon);}}
-        let title=if title.is_null(){String::new()}else{take_pwstr(title)};let icon=if favicon.is_null(){String::new()}else{take_pwstr(favicon)};let title=if title.trim().is_empty(){host(&url)}else{title.chars().take(200).collect()};let icon=if icon.len()<=16384&&(web_url(&icon)||icon.starts_with("data:image/png;base64,")||icon.starts_with("data:image/x-icon;base64,")){icon}else{String::new()};
-        if t.url!=url||t.title!=title||t.favicon!=icon{t.url=url;t.title=title;t.favicon=icon;changed=true;if let Some(e)=self.profile.history.iter_mut().find(|e|e.url==t.url){e.title=t.title.clone();}}
-    }if changed{self.dirty=true;self.save();self.sync();}}
+    fn poll_metadata(&mut self){
+        let mut changed=false;
+        for t in &mut self.tabs {
+            let mut tab_changed=false;
+            let Some(v)=&t.view else{continue};
+            if t.suspend_requested.get()||t.low.get(){continue;}
+            let Ok(url)=v.url()else{continue};if !web_url(&url){continue}
+            let web=v.webview();let mut title=PWSTR::null();
+            unsafe{let _=web.DocumentTitle(&mut title);}
+            let title=if title.is_null(){String::new()}else{take_pwstr(title)};
+            if t.url!=url {t.url=url.clone();t.title=host(&url);t.favicon.clear();t.favicon_uri.clear();tab_changed=true;}
+            if !title.trim().is_empty(){let title:String=title.chars().take(200).collect();if t.title!=title{t.title=title;tab_changed=true;}}
+            if tab_changed {changed=true;if let Some(e)=self.profile.history.iter_mut().find(|e|e.url==t.url){e.title=t.title.clone();}}
+            // WebView2 supplies the actual image; the shell never fetches a restored tab icon.
+            if self.private{continue;}
+            if let Ok(w)=web.cast::<ICoreWebView2_15>(){
+                let mut uri=PWSTR::null();if unsafe{w.FaviconUri(&mut uri)}.is_err(){continue;}
+                let uri=if uri.is_null(){String::new()}else{take_pwstr(uri)};
+                if uri.is_empty()||uri==t.favicon_uri||uri.len()>65536{continue;}
+                t.favicon_uri=uri.clone();
+                let p=self.proxy.clone();let id=t.id;let generation=t.generation;
+                let event_uri=uri.clone();let event_url=url.clone();
+                let handler=webview2_com::GetFaviconCompletedHandler::create(Box::new(move|result,stream|{
+                    if result.is_ok(){if let Some(stream)=stream{if let Some(icon)=favicon_png(&stream){let _=p.send_event(Msg::Favicon(id,generation,event_url,event_uri,icon));}}}Ok(())
+                }));
+                if unsafe{w.GetFavicon(COREWEBVIEW2_FAVICON_IMAGE_FORMAT_PNG,&handler)}.is_err(){t.favicon_uri.clear();}
+            }
+        }
+        if changed{self.dirty=true;self.save();self.sync();}
+    }
+    fn accept_favicon(&mut self,id:u64,generation:u64,url:String,uri:String,icon:String){
+        let Some(t)=self.tabs.iter_mut().find(|t|t.id==id&&t.generation==generation&&t.url==url&&t.favicon_uri==uri&&t.view.is_some())else{return};
+        if t.view.as_ref().and_then(|v|v.url().ok()).as_deref()!=Some(url.as_str()){return;}
+        if t.favicon!=icon{t.favicon=icon;self.dirty=true;self.save();self.sync();}
+    }
     fn update_filters(&mut self){if self.private||self.secondary||self.ad_updating||!self.profile.ad.enabled{return}self.ad_updating=true;let root=self.root().to_path_buf();let proxy=self.proxy.clone();std::thread::spawn(move||{let old=crate::adfilter::cached(&root);let (text,count)=crate::adfilter::update(&root);let bytes=if text!=old&&!text.is_empty(){crate::adfilter::engine(&text).serialize()}else{Vec::new()};let _=proxy.send_event(Msg::FiltersReady(bytes,count));});}
-    fn request_cosmetic(&self,id:u64){if self.locked{return}let Some(t)=self.tabs.iter().find(|t|t.id==id)else{return};let Some(v)=&t.view else{return};let Ok(url)=v.url()else{return};if !web_url(&url){return}if !allowed_ad(&self.profile.ad,&host(&url)){let _=v.evaluate_script("document.getElementById('z-ad-rules')?.remove()");return}let generation=t.generation;let proxy=self.proxy.clone();let _=v.evaluate_script_with_callback("(()=>{let c=new Set(),i=new Set();for(const n of document.querySelectorAll('[class],[id]')){if(c.size+i.size>12000)break;if(n.id)i.add(n.id);for(const x of n.classList)c.add(x)}return [location.href,[...c],[...i]]})()",move|result|{if let Ok((actual,classes,ids))=serde_json::from_str::<(String,Vec<String>,Vec<String>)>(&result){if actual==url{let _=proxy.send_event(Msg::Cosmetic(id,generation,url.clone(),classes,ids));}}});}
-    fn apply_cosmetic(&self,id:u64,generation:u64,url:&str,classes:Vec<String>,ids:Vec<String>){if self.locked{return}let Some(v)=self.tabs.iter().find(|t|t.id==id&&t.generation==generation).and_then(|t|t.view.as_ref())else{return};if v.url().ok().as_deref()!=Some(url)||!allowed_ad(&self.profile.ad,&host(url)){return}let mut rules=crate::adfilter::selectors(&self.ad_engine.borrow(),url,classes,ids);if let Some(custom)=self.profile.ad.custom.get(&host(url)){rules.extend(custom.iter().cloned());}let rules=serde_json::json!(rules);let _=v.evaluate_script(&format!("(()=>{{if(location.href!=={})return;const rules={rules};let el=document.getElementById('z-ad-rules');const css=rules.filter(x=>typeof x==='string'&&!/[{{}}]/.test(x)).filter(x=>{{try{{document.querySelector(x);return true}}catch{{return false}}}}).map(x=>x+'{{display:none!important}}').join('\\n');if(el&&el.textContent===css)return;if(!el){{el=document.createElement('style');el.id='z-ad-rules';(document.head||document.documentElement).append(el)}}el.textContent=css;}})()",serde_json::json!(url)));}
+    fn request_cosmetic(&self,id:u64){if self.locked{return}let Some(t)=self.tabs.iter().find(|t|t.id==id)else{return};if t.suspend_requested.get(){return}let Some(v)=&t.view else{return};let Ok(url)=v.url()else{return};if !web_url(&url){return}if !allowed_ad(&self.profile.ad,&host(&url)){let _=v.evaluate_script("document.getElementById('z-ad-rules')?.remove()");return}let generation=t.generation;let proxy=self.proxy.clone();let _=v.evaluate_script_with_callback("(()=>{let c=new Set(),i=new Set();for(const n of document.querySelectorAll('[class],[id]')){if(c.size+i.size>12000)break;if(n.id)i.add(n.id);for(const x of n.classList)c.add(x)}return [location.href,[...c],[...i]]})()",move|result|{if let Ok((actual,classes,ids))=serde_json::from_str::<(String,Vec<String>,Vec<String>)>(&result){if actual==url{let _=proxy.send_event(Msg::Cosmetic(id,generation,url.clone(),classes,ids));}}});}
+    fn apply_cosmetic(&self,id:u64,generation:u64,url:&str,classes:Vec<String>,ids:Vec<String>){if self.locked{return}let Some(v)=self.tabs.iter().find(|t|t.id==id&&t.generation==generation&&!t.suspend_requested.get()).and_then(|t|t.view.as_ref())else{return};if v.url().ok().as_deref()!=Some(url)||!allowed_ad(&self.profile.ad,&host(url)){return}let mut rules=crate::adfilter::selectors(&self.ad_engine.borrow(),url,classes,ids);if let Some(custom)=self.profile.ad.custom.get(&host(url)){rules.extend(custom.iter().cloned());}let rules=serde_json::json!(rules);let _=v.evaluate_script(&format!("(()=>{{if(location.href!=={})return;const rules={rules};let el=document.getElementById('z-ad-rules');const css=rules.filter(x=>typeof x==='string'&&!/[{{}}]/.test(x)).filter(x=>{{try{{document.querySelector(x);return true}}catch{{return false}}}}).map(x=>x+'{{display:none!important}}').join('\\n');if(el&&el.textContent===css)return;if(!el){{el=document.createElement('style');el.id='z-ad-rules';(document.head||document.documentElement).append(el)}}el.textContent=css;}})()",serde_json::json!(url)));}
     fn start_picker(&mut self){if self.private||self.secondary{return}let t=&self.tabs[self.index()];let Some(v)=&t.view else{return};if !allowed_ad(&self.profile.ad,&host(&t.url)){return}let token=format!("{:032x}",rand::random::<u128>());let id=t.id;let generation=t.generation;let js=include_str!("../assets/ad-picker.js").replace("__TOKEN__",&token);let _=v.evaluate_script(&js);self.picker=Some((id,generation,token));self.panel.clear();self.status="Выбери рекламный элемент на странице. Esc — отмена.".into();}
-    fn accept_picker(&mut self,id:u64,generation:u64,url:&str,token:&str,selector:&str){if self.private||self.secondary||self.locked||id!=self.active||self.picker.as_ref().map(|(i,g,t)|(*i,*g,t.as_str()))!=Some((id,generation,token))||selector.is_empty()||selector.contains(['{','}']){return}let Some(v)=self.tabs.iter().find(|t|t.id==id&&t.generation==generation).and_then(|t|t.view.as_ref())else{return};if v.url().ok().as_deref()!=Some(url){return}self.picker=None;let list=self.profile.ad.custom.entry(host(url)).or_default();if list.len()<100&&!list.contains(&selector.to_string()){list.push(selector.to_string());self.update_ads();self.save();self.refresh();}}
-    fn poll_external(&mut self){if self.private||self.secondary||self.locked{return}let room=MAX_TABS.saturating_sub(self.tabs.len());for url in crate::external_links::receive(self.root(),room){if self.tabs.len()==1&&self.tabs[0].url==HOME{self.navigate(&url);}else{self.add(url);}self.window.set_visible(true);self.window.set_minimized(false);crate::transfer::foreground(self.parent_hwnd());self.dirty=true;self.save();self.refresh();}}
+    fn accept_picker(&mut self,id:u64,generation:u64,url:&str,token:&str,selector:&str){if self.private||self.secondary||self.locked||id!=self.active||self.picker.as_ref().map(|(i,g,t)|(*i,*g,t.as_str()))!=Some((id,generation,token))||selector.is_empty()||selector.contains(['{','}']){return}let Some(v)=self.tabs.iter().find(|t|t.id==id&&t.generation==generation&&!t.suspend_requested.get()).and_then(|t|t.view.as_ref())else{return};if v.url().ok().as_deref()!=Some(url){return}self.picker=None;let list=self.profile.ad.custom.entry(host(url)).or_default();if list.len()<100&&!list.contains(&selector.to_string()){list.push(selector.to_string());self.update_ads();self.save();self.refresh();}}
+    fn poll_external(&mut self){if self.private||self.secondary||self.locked{return}let room=MAX_TABS.saturating_sub(self.tabs.len());for url in crate::external_links::receive(self.root(),room){if self.tabs.len()==1&&self.tabs[0].url==HOME{self.navigate(&url);}else{self.add(url);}self.window.set_visible(true);self.window.set_minimized(false);crate::transfer::foreground(self.parent_hwnd());self.dirty=true;self.save();self.refresh();self.focus_page();}}
     fn cancel_download_type_reviews(&mut self){
         let pending=std::mem::take(&mut *self.download_reviews.borrow_mut());
         let active=self.active_download_review.take();
@@ -393,6 +458,7 @@ impl Browser {
         if self.active_download_review.is_some()||self.modal_open||!self.is_foreground(){return}
         let review=self.download_reviews.borrow_mut().pop_front();
         if let Some(review)=review{
+            self.leave_video_fullscreen();self.browser_fullscreen=false;self.set_native_fullscreen();self.layout();
             let script=format!("window.reviewDownloadType && window.reviewDownloadType({},{});",serde_json::json!(review.token),serde_json::json!(review.message));
             if self.shell.evaluate_script(&script).is_ok(){self.active_download_review=Some(review);}
         }
@@ -433,7 +499,10 @@ impl Browser {
     fn notify(&self){let _=self.shell.evaluate_script(&format!("window.zToast && window.zToast({});",serde_json::json!(self.status)));}
     fn extension_profile(&mut self)->Option<ICoreWebView2Profile7>{
         if self.private{return None}
-        if self.extension_view.is_none(){match WebViewBuilder::new_with_web_context(&mut self.context).with_browser_extensions_enabled(true).with_visible(false).with_focused(false).with_url("about:blank").with_bounds(bounds(&self.window,false,false)).build_as_child(&self.window){Ok(v)=>self.extension_view=Some(v),Err(e)=>{self.status=format!("Расширения: {e}");return None}}}
+        if let Some(v)=self.tabs.iter().find_map(|t|t.view.as_ref()).or(self.chat.as_ref()){
+            if let Ok(p)=unsafe{v.webview().cast::<ICoreWebView2_13>().and_then(|w|w.Profile()).and_then(|p|p.cast::<ICoreWebView2Profile7>())}{return Some(p)}
+        }
+        if self.extension_view.is_none(){match WebViewBuilder::new_with_web_context(&mut self.context).with_browser_extensions_enabled(true).with_visible(false).with_focused(false).with_url("about:blank").with_bounds(bounds(&self.window,false,false)).build_as_child(&self.window){Ok(v)=>{allow_native_drop(&v,false);let _=v.set_memory_usage_level(MemoryUsageLevel::Low);self.extension_view=Some(v)},Err(e)=>{self.status=format!("Расширения: {e}");return None}}}
         let result=unsafe{self.extension_view.as_ref()?.webview().cast::<ICoreWebView2_13>().and_then(|w|w.Profile()).and_then(|p|p.cast::<ICoreWebView2Profile7>())};match result{Ok(p)=>Some(p),Err(e)=>{self.status=format!("Обнови WebView2: {e}");None}}
     }
     fn extension_list(&self)->Vec<serde_json::Value>{let mut result=Vec::new();for e in self.extensions.borrow().iter(){unsafe{let mut id=PWSTR::null();let mut name=PWSTR::null();let mut enabled=Default::default();if e.Id(&mut id).is_ok()&&e.Name(&mut name).is_ok()&&e.IsEnabled(&mut enabled).is_ok(){result.push(serde_json::json!({"id":take_pwstr(id),"name":take_pwstr(name),"enabled":enabled.as_bool()}));}}}result}
@@ -447,7 +516,7 @@ impl Browser {
         if self.chat_open{self.chat_open=false;return;}
         if self.chat.is_none(){
             let b=WebViewBuilder::new_with_web_context(&mut self.context).with_browser_extensions_enabled(!self.private).with_incognito(self.private).with_bounds(chat_bounds(&self.window)).with_visible(false).with_focused(false).with_background_color(theme_background(&self.profile.theme)).with_url("about:blank").with_navigation_handler(|u|web_url(&u)||u=="about:blank"||external_uri(&u));
-            match b.build_as_child(&self.window){Ok(v)=>{configure_view(&v,&self.profile.theme,!self.private&&self.profile.password_save);attach_page_theme(&v,self.theme_policy.clone(),"https://chatgpt.com/");let _=v.load_url("https://chatgpt.com/");let _=attach_downloads(&v,0,self.downloads_live.clone(),self.download_settings.clone(),self.download_dialogs.clone(),self.download_reviews.clone(),self.proxy.clone());attach_accelerators(&v,self.proxy.clone());self.chat=Some(v)},Err(e)=>{self.status=format!("ChatGPT: {e}");return;}}
+            match b.build_as_child(&self.window){Ok(v)=>{allow_native_drop(&v,true);configure_view(&v,&self.profile.theme,!self.private&&self.profile.password_save);attach_page_theme(&v,self.theme_policy.clone(),"https://chatgpt.com/");let _=v.load_url("https://chatgpt.com/");let _=attach_downloads(&v,0,self.downloads_live.clone(),self.download_settings.clone(),self.download_dialogs.clone(),self.download_reviews.clone(),self.proxy.clone());attach_accelerators(&v,self.proxy.clone());self.chat=Some(v)},Err(e)=>{self.status=format!("ChatGPT: {e}");return;}}
         }
         self.chat_open=true;
     }
@@ -456,7 +525,7 @@ impl Browser {
 
     fn root(&self)->&std::path::Path{self.file.parent().unwrap_or(std::path::Path::new("."))}
     fn lock_path(&self)->PathBuf{self.file.with_file_name("browser-lock.json")}
-    fn update_lock_state(&mut self){let (enabled,locked)=crate::lock::state(&self.lock_path());let changed=self.locked!=locked||self.lock_enabled!=enabled;self.lock_enabled=enabled;self.locked=locked;if changed{if locked{self.cancel_download_type_reviews();self.panel.clear();self.consent=None;self.download_notice=None;self.overlay_rects.clear();self.modal_open=false;}self.refresh();}}
+    fn update_lock_state(&mut self){let (enabled,locked)=crate::lock::state(&self.lock_path());let changed=self.locked!=locked||self.lock_enabled!=enabled;self.lock_enabled=enabled;self.locked=locked;if changed{if locked{for t in &self.tabs{if let Some(v)=&t.view{if t.media_guard.get(){let _=v.evaluate_script("if(document.pictureInPictureElement)document.exitPictureInPicture().catch(()=>{});");}}}self.leave_video_fullscreen();self.browser_fullscreen=false;self.set_native_fullscreen();self.cancel_download_type_reviews();self.panel.clear();self.consent=None;self.download_notice=None;self.overlay_rects.clear();self.modal_open=false;}else{self.wake();}self.refresh();}}
     fn play_tab_sound(&self, opening:bool) {
         if !self.locked&&self.profile.tab_sounds {crate::sounds::play(&self.profile.sound_pack,opening,self.profile.sound_volume,self.root());}
     }
@@ -482,7 +551,8 @@ impl Browser {
     fn index(&self) -> usize { self.tabs.iter().position(|t| t.id == self.active).unwrap_or(0) }
     fn save(&mut self) {
         if self.private || self.secondary || !self.dirty { return; }
-        self.profile.open_tabs=self.tabs.iter().filter(|t|web_url(&t.url)).map(|t|Entry{title:t.title.clone(),url:t.url.clone(),folder:String::new(),visited:0,pinned:t.pinned}).collect();
+        self.profile.last_active_index=Some(self.index());
+        self.profile.open_tabs=self.tabs.iter().map(|t|SessionTab{title:t.title.clone(),url:t.url.clone(),pinned:t.pinned,muted:t.muted,favicon:t.favicon.clone()}).collect();
         if let Ok(data) = serde_json::to_vec_pretty(&self.profile) {
             let tmp = self.file.with_extension("tmp");
             // On Windows rename can replace a regular file. Preserve old file on failure.
@@ -498,12 +568,39 @@ impl Browser {
         let (password_count,logins,vault_error)=if !self.private && self.panel=="passwords" {match vault::info(&self.vault_path(),&t.url){Ok((n,l))=>(n,l,String::new()),Err(e)=>(0,Vec::new(),e)}}else{(0,Vec::new(),String::new())};
         let entries=if !self.private&&self.panel=="passwords"{vault::list(&self.vault_path()).unwrap_or_default()}else{Vec::new()};
         let (google,_yandex)=oauth::available(&self.file.with_file_name("oauth.json"));
-        let data = serde_json::json!({"vaultEntries":entries,"siteTheme":self.profile.site_theme,"siteExcluded":self.profile.site_exceptions.contains(&host(&t.url)),"siteForced":self.theme_policy.borrow().force_for(&t.url),"siteThemeHost":host(&t.url),"animations":self.profile.animations,"displayName":self.profile.display_name,"avatar":self.profile.avatar,"provider":self.profile.provider,"googleOAuth":google,"yandexOAuth":false,"oauthBusy":self.oauth_busy,"secondary":self.secondary,"tabs":tabs,"active":self.active,"panel":self.panel,"status":self.status,"autoSleep":self.profile.auto_sleep,"theme":self.profile.theme,"startupAnimation":self.profile.startup_animation,"autostartRegistered":self.autostart_registered,"startupMinimized":self.profile.startup_minimized,"restoreSession":self.profile.restore_session,"passwordSave":self.profile.password_save,"closed":if self.panel=="history" {self.profile.closed.as_slice()}else{&[]},"history":if self.panel=="history" {self.profile.history.as_slice()}else{&[]},"bookmarks":if self.panel=="bookmarks"||self.panel=="settings" {self.profile.bookmarks.as_slice()}else{&[]},"passwordCount":password_count,"logins":logins,"vaultError":vault_error,"back":back,"forward":forward,"live":self.tabs.iter().filter(|t|t.view.is_some()).count(),"starred":self.profile.bookmarks.iter().any(|e|e.url==t.url),"shortcuts":self.profile.shortcuts,"sidebar":self.profile.sidebar,"sidebarHidden":self.profile.sidebar_hidden,"private":self.private,"chatOpen":self.chat_open,"adEnabled":self.profile.ad.enabled,"adSite":allowed_ad(&self.profile.ad,&host(&t.url)),"adHost":host(&t.url),"blocked":self.blocked.get(),"adError":self.ad_errors,"adListCount":self.ad_list_count,"adUpdating":self.ad_updating,"adCustomCount":self.profile.ad.custom.get(&host(&t.url)).map(Vec::len).unwrap_or(0),"tabSounds":self.profile.tab_sounds,"soundPack":self.profile.sound_pack,"soundVolume":self.profile.sound_volume,"userSoundOpen":crate::sounds::user_ready(self.root(),true),"userSoundClose":crate::sounds::user_ready(self.root(),false),"lockEnabled":self.lock_enabled,"downloadNotice":self.notice_record(),"downloadDir":self.profile.download_dir,"askDownload":self.profile.ask_download,"downloads":if self.panel=="downloads" {self.download_list()}else{Vec::new()},"extensions":if self.panel=="settings" {self.extension_list()}else{Vec::new()},"downloadCount":self.downloads_live.borrow().iter().filter(|d|matches!(d.record.state.as_str(),"loading"|"verifying"|"interrupted")).count(),"googleEmail":self.profile.google_email,"autoTranslate":self.profile.auto_translate_sites.contains(&host(&t.url))});
+        let data = serde_json::json!({"vaultEntries":entries,"siteTheme":self.profile.site_theme,"siteExcluded":self.profile.site_exceptions.contains(&host(&t.url)),"siteForced":self.theme_policy.borrow().force_for(&t.url),"siteThemeHost":host(&t.url),"animations":self.profile.animations,"displayName":self.profile.display_name,"avatar":self.profile.avatar,"provider":self.profile.provider,"googleOAuth":google,"yandexOAuth":false,"oauthBusy":self.oauth_busy,"secondary":self.secondary,"tabs":tabs,"active":self.active,"panel":self.panel,"status":self.status,"autoSleep":self.profile.auto_sleep,"memoryMode":self.profile.memory_mode,"theme":self.profile.theme,"startupAnimation":self.profile.startup_animation,"autostartRegistered":self.autostart_registered,"startupMinimized":self.profile.startup_minimized,"restoreSession":self.profile.restore_session,"passwordSave":self.profile.password_save,"closed":if self.panel=="history" {self.profile.closed.as_slice()}else{&[]},"history":if self.panel=="history" {self.profile.history.as_slice()}else{&[]},"bookmarks":if self.panel=="bookmarks"||self.panel=="settings" {self.profile.bookmarks.as_slice()}else{&[]},"passwordCount":password_count,"logins":logins,"vaultError":vault_error,"back":back,"forward":forward,"live":self.tabs.iter().filter(|t|t.view.is_some()).count(),"starred":self.profile.bookmarks.iter().any(|e|e.url==t.url),"shortcuts":self.profile.shortcuts,"sidebar":self.profile.sidebar,"sidebarHidden":self.profile.sidebar_hidden,"private":self.private,"chatOpen":self.chat_open,"adEnabled":self.profile.ad.enabled,"adSite":allowed_ad(&self.profile.ad,&host(&t.url)),"adHost":host(&t.url),"blocked":self.blocked.get(),"adError":self.ad_errors,"adListCount":self.ad_list_count,"adUpdating":self.ad_updating,"adCustomCount":self.profile.ad.custom.get(&host(&t.url)).map(Vec::len).unwrap_or(0),"tabSounds":self.profile.tab_sounds,"soundPack":self.profile.sound_pack,"soundVolume":self.profile.sound_volume,"userSoundOpen":crate::sounds::user_ready(self.root(),true),"userSoundClose":crate::sounds::user_ready(self.root(),false),"lockEnabled":self.lock_enabled,"downloadNotice":self.notice_record(),"downloadDir":self.profile.download_dir,"askDownload":self.profile.ask_download,"downloads":if self.panel=="downloads" {self.download_list()}else{Vec::new()},"extensions":if self.panel=="settings" {self.extension_list()}else{Vec::new()},"downloadCount":self.downloads_live.borrow().iter().filter(|d|matches!(d.record.state.as_str(),"loading"|"verifying"|"interrupted")).count(),"googleEmail":self.profile.google_email,"autoTranslate":self.profile.auto_translate_sites.contains(&host(&t.url))});
         let _ = self.shell.evaluate_script(&format!("window.renderZ && window.renderZ({});", data));
     }
     fn is_foreground(&self)->bool{
         #[link(name="user32")]extern "system"{fn GetForegroundWindow()->isize;fn GetAncestor(hwnd:isize,flags:u32)->isize;}
         unsafe{GetForegroundWindow()==GetAncestor(self.shell.hwnd().0 as isize,2)}
+    }
+    fn page_owns_focus(&self)->bool{
+        #[link(name="user32")]extern "system"{fn GetFocus()->isize;fn IsChild(parent:isize,child:isize)->i32;}
+        let current=unsafe{GetFocus()};
+        let owns=|v:&WebView|{let h=v.hwnd().0 as isize;current==h||unsafe{IsChild(h,current)}!=0};
+        self.tabs[self.index()].view.as_ref().map(&owns).unwrap_or(false)||self.chat_open&&self.chat.as_ref().map(owns).unwrap_or(false)
+    }
+    fn focus_page(&self){
+        if self.locked||self.modal_open||self.active_download_review.is_some()||self.chrome_edit||!self.panel.is_empty()||!self.is_foreground(){return}
+        #[link(name="user32")]extern "system"{fn GetFocus()->isize;fn IsChild(parent:isize,child:isize)->i32;}
+        if self.chat_open{if let Some(v)=&self.chat{let h=v.hwnd().0 as isize;let current=unsafe{GetFocus()};if current==h||unsafe{IsChild(h,current)}!=0{return}}}
+        if let Some(v)=&self.tabs[self.index()].view{let h=v.hwnd().0 as isize;let current=unsafe{GetFocus()};if current!=h&&unsafe{IsChild(h,current)}==0{let _=v.focus();}}
+    }
+    fn set_native_fullscreen(&self){
+        let wanted=self.browser_fullscreen||self.video_fullscreen.is_some();
+        if wanted!=self.window.fullscreen().is_some(){self.window.set_fullscreen(if wanted{Some(Fullscreen::Borderless(self.window.current_monitor()))}else{None});}
+    }
+    fn leave_video_fullscreen(&mut self){
+        if let Some(id)=self.video_fullscreen.take(){self.suppress_video_fullscreen=Some(id);if let Some(v)=self.tabs.iter().find(|t|t.id==id).and_then(|t|t.view.as_ref()){let _=v.evaluate_script("if(document.fullscreenElement) document.exitFullscreen().catch(()=>{});");}}
+        self.set_native_fullscreen();
+    }
+    fn poll_fullscreen(&mut self){
+        let mut yes=Default::default();
+        let contains=self.tabs[self.index()].view.as_ref().map(|v|unsafe{v.webview().ContainsFullScreenElement(&mut yes).is_ok()&&yes.as_bool()}).unwrap_or(false);
+        if self.suppress_video_fullscreen==Some(self.active)&&!contains{self.suppress_video_fullscreen=None;}
+        let desired=if contains&&!self.locked&&!self.modal_open&&self.active_download_review.is_none()&&self.suppress_video_fullscreen!=Some(self.active){Some(self.active)}else{None};
+        if desired!=self.video_fullscreen{self.video_fullscreen=desired;if desired.is_some(){self.panel.clear();self.chrome_edit=false;}self.set_native_fullscreen();self.layout();self.focus_page();}
     }
     fn notify_webview_positions(&self){
         unsafe{let _=self.shell.controller().NotifyParentWindowPositionChanged();
@@ -513,13 +610,15 @@ impl Browser {
     }
     fn layout(&self) {
         let active=&self.tabs[self.index()];let drawer=self.drawer();let page=active.view.is_some();
+        let full=!self.locked&&!self.modal_open&&self.active_download_review.is_none()&&page&&self.panel.is_empty()&&(self.browser_fullscreen||self.video_fullscreen==Some(self.active));
+        if self.shell_hidden.replace(full)!=full{let _=self.shell.set_visible(!full);}
         let left=if self.profile.sidebar_hidden{0.0}else{SIDE};
         let right=if self.chat_open{(self.window.inner_size().width as f64/self.window.scale_factor()*0.43).clamp(300.0,480.0)}else{0.0};
         // The local shell occupies the whole parent. Native remote surfaces occupy disjoint rectangles above it.
         let _=self.shell.set_bounds(bounds(&self.window,true,true));
-        for t in &self.tabs{if let Some(v)=&t.view{let visible=!self.locked&&page&&t.id==self.active;if visible{let _=v.set_bounds(content_bounds(&self.window,left,right));}let _=v.set_visible(visible);#[link(name="user32")]extern "system"{fn EnableWindow(h:isize,enable:i32)->i32;}unsafe{EnableWindow(v.hwnd().0 as isize,if self.modal_open{0}else{1});}}}
-        if let Some(v)=&self.chat{let _=v.set_bounds(chat_bounds(&self.window));let _=v.set_visible(self.chat_open&&!self.locked);#[link(name="user32")]extern "system"{fn EnableWindow(h:isize,enable:i32)->i32;}unsafe{EnableWindow(v.hwnd().0 as isize,if self.modal_open{0}else{1});}}
-        self.clip_shell(!self.locked&&page && (self.panel.is_empty()||drawer),drawer,left,right);
+        for t in &self.tabs{if let Some(v)=&t.view{let visible=!self.locked&&page&&t.id==self.active;if visible{let _=v.set_bounds(if full{bounds(&self.window,false,true)}else{content_bounds(&self.window,left,right)});if let Ok(w)=v.webview().cast::<ICoreWebView2_3>(){if t.suspend_requested.replace(false){let _=unsafe{w.Resume()};}}if t.low.get(){if v.set_memory_usage_level(MemoryUsageLevel::Normal).is_ok(){t.low.set(false);}}}if t.visible.replace(visible)!=visible{if !visible{allow_native_drop(v,false);}let _=v.set_visible(visible);if visible{allow_native_drop(v,true);}}#[link(name="user32")]extern "system"{fn EnableWindow(h:isize,enable:i32)->i32;}unsafe{EnableWindow(v.hwnd().0 as isize,if self.modal_open{0}else{1});}}}
+        if let Some(v)=&self.chat{let _=v.set_bounds(chat_bounds(&self.window));let _=v.set_visible(self.chat_open&&!self.locked&&!full);#[link(name="user32")]extern "system"{fn EnableWindow(h:isize,enable:i32)->i32;}unsafe{EnableWindow(v.hwnd().0 as isize,if self.modal_open{0}else{1});}}
+        if !full{self.clip_shell(!self.locked&&page && (self.panel.is_empty()||drawer),drawer,left,right);}
         self.notify_webview_positions();
     }
     fn clip_shell(&self,page:bool,drawer:bool,left:f64,right:f64){
@@ -544,8 +643,23 @@ impl Browser {
     fn memory(&self) {
         let owners:HashSet<u64>=self.downloads_live.borrow().iter().map(|d|d.owner).collect();
         for t in &self.tabs {
-            if let Some(v) = &t.view {
-                let _ = v.set_memory_usage_level(if (self.focused && t.id == self.active)||owners.contains(&t.id) { MemoryUsageLevel::Normal } else { MemoryUsageLevel::Low });
+            let Some(v)=&t.view else{continue};
+            let protected=t.id==self.active||t.pinned||t.audible||t.media_guard.get()||owners.contains(&t.id)||realtime_host(&t.url)||self.modal_open||self.active_download_review.is_some();
+            let hard_guard=t.guard.get()||protected_media_host(&t.url);
+            let can_suspend=crate::performance::suspend(&self.profile.memory_mode,protected,hard_guard,t.used.elapsed());
+            let soft=crate::performance::soft_target(&self.profile.memory_mode,protected,hard_guard,t.used.elapsed());
+            // Low/Normal for live guarded pages; TrySuspend/Resume for eligible ordinary pages.
+            // Never mix an explicit target change into a pending suspension.
+            if !can_suspend&&t.suspend_requested.replace(false){if let Ok(w)=v.webview().cast::<ICoreWebView2_3>(){let _=unsafe{w.Resume()};}}
+            if !t.suspend_requested.get()&&t.low.get()!=soft{
+                if v.set_memory_usage_level(if soft{MemoryUsageLevel::Low}else{MemoryUsageLevel::Normal}).is_ok(){t.low.set(soft);}
+            }
+            if can_suspend&&!t.low.get()&&!t.suspend_requested.get(){
+                if let Ok(w)=v.webview().cast::<ICoreWebView2_3>(){
+                    t.suspend_requested.set(true);let pending=t.suspend_requested.clone();
+                    let h=webview2_com::TrySuspendCompletedHandler::create(Box::new(move|result,success|{if result.is_err()||!success{pending.set(false);}Ok(())}));
+                    if unsafe{w.TrySuspend(&h)}.is_err(){t.suspend_requested.set(false);}
+                }
             }
         }
     }
@@ -553,27 +667,38 @@ impl Browser {
     fn create_view(&mut self, i: usize) -> Result<(), wry::Error> {
         if self.tabs[i].url == HOME || self.tabs[i].view.is_some() { return Ok(()); }
         let id = self.tabs[i].id;
-        self.tabs[i].generation += 1;
+        self.tabs[i].generation += 1;self.tabs[i].favicon_uri.clear();
         let generation = self.tabs[i].generation;
         let u = self.tabs[i].url.clone();
         let p = self.proxy.clone(); let p2 = p.clone(); let p3 = p.clone();let link_proxy=p.clone();
         let site=Rc::new(RefCell::new(u.clone()));let nav_site=site.clone();
+        let guard=Rc::new(Cell::new(true));self.tabs[i].guard=guard.clone();self.tabs[i].visible.set(false);self.tabs[i].low.set(false);self.tabs[i].suspend_requested=Rc::new(Cell::new(false));
+        let nav_guard=guard.clone();let guard_site=site.clone();
+        let media_guard=Rc::new(Cell::new(true));self.tabs[i].media_guard=media_guard.clone();let nav_media_guard=media_guard.clone();
         let view = WebViewBuilder::new_with_web_context(&mut self.context)
             .with_bounds(bounds(&self.window,false,false))
             .with_visible(false).with_focused(false).with_background_color(theme_background(&self.profile.theme))
             .with_browser_extensions_enabled(!self.private).with_incognito(self.private).with_hotkeys_zoom(true).with_url("about:blank")
             .with_initialization_script(SEARCH_THEME)
             .with_initialization_script(LINK_ROUTING)
-            .with_ipc_handler(move|req|{let body=req.body();if body.len()>8192{return}if let Ok((mode,url,token,selector))=serde_json::from_str::<(String,String,String,String)>(body){if mode=="ad_pick"&&selector.len()<=1024&&web_url(&url){let _=link_proxy.send_event(Msg::Pick(id,generation,url,token,selector));}return}if let Ok((mode,url,request))=serde_json::from_str::<(String,String,String)>(body){if matches!(mode.as_str(),"window"|"background")&&web_url(&url)&&request.len()<=64&&request.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){let _=link_proxy.send_event(Msg::Link(id,generation,url,mode=="background",request));}}})
-            .with_navigation_handler(move |u| {let ok=web_url(&u)||u=="about:blank"||external_uri(&u);if ok&&web_url(&u){*nav_site.borrow_mut()=u.clone();}ok})
+            .with_initialization_script(MEMORY_GUARD)
+            .with_initialization_script(VIDEO_PIP)
+            .with_ipc_handler(move|req|{let body=req.body();if body.len()>8192{return}if let Ok((mode,url,protect))=serde_json::from_str::<(String,String,bool)>(body){if web_url(&url)&&(protect||url.as_str()==guard_site.borrow().as_str()){if mode=="z_memory_guard"{guard.set(protect);}else if mode=="z_media_guard"{media_guard.set(protect);}}return}if let Ok((mode,url,token,selector))=serde_json::from_str::<(String,String,String,String)>(body){if mode=="ad_pick"&&selector.len()<=1024&&web_url(&url){let _=link_proxy.send_event(Msg::Pick(id,generation,url,token,selector));}return}if let Ok((mode,url,request))=serde_json::from_str::<(String,String,String)>(body){if matches!(mode.as_str(),"window"|"background")&&web_url(&url)&&request.len()<=64&&request.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){let _=link_proxy.send_event(Msg::Link(id,generation,url,mode=="background",request));}}})
+            .with_navigation_handler(move |u| {let ok=web_url(&u)||u=="about:blank"||external_uri(&u);if ok&&web_url(&u){nav_guard.set(true);nav_media_guard.set(true);*nav_site.borrow_mut()=u.clone();}ok})
             .with_new_window_req_handler(move |u, _| { if external_uri(&u){return NewWindowResponse::Allow} if web_url(&u) { let _ = p3.send_event(Msg::Popup(u, false)); } NewWindowResponse::Deny })
             .with_on_page_load_handler(move |event, url| { if matches!(event, PageLoadEvent::Finished) { let _ = p.send_event(Msg::Loaded(id,generation,url)); } })
             .with_document_title_changed_handler(move |title| { let _ = p2.send_event(Msg::Title(id,generation,title)); })
             .build_as_child(&self.window)?;
+        // This view starts hidden. Register external drop only after showing the native child.
+        allow_native_drop(&view,false);
         configure_view(&view,&self.profile.theme,!self.private&&self.profile.password_save);
         attach_page_theme(&view,self.theme_policy.clone(),&u);
         let _=attach_downloads(&view,id,self.downloads_live.clone(),self.download_settings.clone(),self.download_dialogs.clone(),self.download_reviews.clone(),self.proxy.clone());
         attach_accelerators(&view,self.proxy.clone());
+        let focus_proxy=self.proxy.clone();let focus_handler=webview2_com::FocusChangedEventHandler::create(Box::new(move|_,_|{let _=focus_proxy.send_event(Msg::PageFocus(id,generation));Ok(())}));
+        let mut focus_token=0;let _=unsafe{view.controller().add_GotFocus(&focus_handler,&mut focus_token)};
+        let full_proxy=self.proxy.clone();let full_handler=webview2_com::ContainsFullScreenElementChangedEventHandler::create(Box::new(move|_,_|{let _=full_proxy.send_event(Msg::FullscreenChanged(id,generation));Ok(())}));
+        let mut full_token=0;let _=unsafe{view.webview().add_ContainsFullScreenElementChanged(&full_handler,&mut full_token)};
         if attach_ad_filter(&view,self.ad_settings.clone(),site,self.blocked.clone(),self.ad_engine.clone()).is_err(){self.ad_errors=true;}
         if self.tabs[i].muted {if let Ok(a)=view.webview().cast::<ICoreWebView2_8>(){let _=unsafe{a.SetIsMuted(true)};}}
         view.load_url(&u)?;
@@ -584,9 +709,9 @@ impl Browser {
     fn wake(&mut self) { let i=self.index(); if let Err(e)=self.create_view(i) { self.status=format!("Ошибка WebView2: {e}"); } }
     fn add(&mut self, url: String) {
         if self.tabs.len() >= MAX_TABS { self.status = "Достигнут лимит 100 вкладок".into(); return; }
-        let i=self.index(); self.tabs[i].used=Instant::now();
+        self.leave_video_fullscreen();self.chrome_edit=false;let i=self.index(); self.tabs[i].used=Instant::now();
         let id=self.next; self.next+=1;
-        self.tabs.push(Tab {favicon:String::new(),opener:None,id,url,title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false});
+        self.tabs.push(Tab {favicon_uri:String::new(),favicon:String::new(),opener:None,id,url,title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false,guard:Rc::new(Cell::new(true)),media_guard:Rc::new(Cell::new(true)),visible:Cell::new(false),low:Cell::new(false),suspend_requested:Rc::new(Cell::new(false))});
         self.active=id; self.panel.clear(); self.wake(); self.play_tab_sound(true);
     }
     fn add_background(&mut self,url:String){
@@ -596,7 +721,7 @@ impl Browser {
         // Closing/reordering a child does not affect the selected tab ID.
         let mut at=self.index()+1;
         while at<self.tabs.len()&&self.tabs[at].opener==Some(opener){at+=1;}
-        let title=host(&url);self.tabs.insert(at,Tab {favicon:String::new(),opener:Some(opener),id,url,title,view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false});
+        let title=host(&url);self.tabs.insert(at,Tab {favicon_uri:String::new(),favicon:String::new(),opener:Some(opener),id,url,title,view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false,guard:Rc::new(Cell::new(true)),media_guard:Rc::new(Cell::new(true)),visible:Cell::new(false),low:Cell::new(false),suspend_requested:Rc::new(Cell::new(false))});
         self.play_tab_sound(true);
     }
     fn restore(&mut self,index:usize){if self.last_restore.map(|t|t.elapsed()<Duration::from_millis(220)).unwrap_or(false){return}if self.tabs.len()>=MAX_TABS||index>=self.profile.closed.len(){return}self.last_restore=Some(Instant::now());let e=self.profile.closed.remove(index);let pos=e.folder.parse::<usize>().ok();self.add(e.url);let i=self.index();self.tabs[i].pinned=e.pinned;self.tabs[i].title=e.title;if let Some(pos)=pos{let tab=self.tabs.remove(i);let at=pos.min(self.tabs.len());self.tabs.insert(at,tab);}self.dirty=true;}
@@ -629,7 +754,7 @@ impl Browser {
     }
     fn select(&mut self, id:u64) {
         if !self.tabs.iter().any(|t|t.id==id) {return;}
-        let i=self.index(); self.tabs[i].used=Instant::now(); self.active=id;
+        if self.active!=id{self.leave_video_fullscreen();}self.chrome_edit=false;let i=self.index(); self.tabs[i].used=Instant::now(); self.active=id;
         let i=self.index(); self.tabs[i].used=Instant::now(); self.panel.clear(); self.wake();
     }
     fn try_transfer(&mut self,id:u64)->bool{
@@ -649,8 +774,8 @@ impl Browser {
     fn close(&mut self,id:u64) {
         if self.tab_downloading(id){self.status="Вкладка скачивает файл. Заверши или отмени загрузку перед закрытием.".into();return}
         if let Some(i)=self.tabs.iter().position(|t|t.id==id) {
-            let t=self.tabs.remove(i); if web_url(&t.url){self.profile.closed.insert(0,Entry{title:t.title,url:t.url,folder:i.to_string(),visited:now_ms(),pinned:t.pinned});self.profile.closed.truncate(50);} self.translated.retain(|(tab,_)|*tab!=id); self.play_tab_sound(false);
-            if self.tabs.is_empty() { let id=self.next; self.next+=1; self.tabs.push(Tab {favicon:String::new(),opener:None,id,url:HOME.into(),title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false}); self.active=id; }
+            if self.active==id{self.leave_video_fullscreen();self.chrome_edit=false;}let t=self.tabs.remove(i); if web_url(&t.url){self.profile.closed.insert(0,Entry{title:t.title,url:t.url,folder:i.to_string(),visited:now_ms(),pinned:t.pinned});self.profile.closed.truncate(50);} self.translated.retain(|(tab,_)|*tab!=id); self.play_tab_sound(false);
+            if self.tabs.is_empty() { let id=self.next; self.next+=1; self.tabs.push(Tab {favicon_uri:String::new(),favicon:String::new(),opener:None,id,url:HOME.into(),title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false,guard:Rc::new(Cell::new(true)),media_guard:Rc::new(Cell::new(true)),visible:Cell::new(false),low:Cell::new(false),suspend_requested:Rc::new(Cell::new(false))}); self.active=id; }
             else if self.active==id { self.active=self.tabs[i.min(self.tabs.len()-1)].id; }
             self.panel.clear(); self.wake();
         }
@@ -658,27 +783,32 @@ impl Browser {
     fn navigate(&mut self, s:&str) {
         let Some(u)=address(s) else { self.status="Поддерживаются только HTTP и HTTPS".into(); return; };
         if u==HOME&&self.tab_downloading(self.active){self.status="Вкладка скачивает файл. Открой новую вкладку.".into();return}
-        self.panel.clear(); let i=self.index(); if let Some(v)=&self.tabs[i].view{let z=self.profile.zoom.get(&host(&u)).copied().unwrap_or(1.0);let _=unsafe{v.controller().SetZoomFactor(z)};} if self.tabs[i].url!=u{self.tabs[i].favicon.clear();self.tabs[i].title=if u==HOME{"Новая вкладка".into()}else{host(&u)};}self.tabs[i].url=u.clone(); self.tabs[i].used=Instant::now();
-        if u==HOME { self.tabs[i].view.take(); self.tabs[i].audible=false; self.tabs[i].title="Новая вкладка".into(); }
+        self.leave_video_fullscreen();self.chrome_edit=false;self.panel.clear(); let i=self.index(); if let Some(v)=&self.tabs[i].view{let z=self.profile.zoom.get(&host(&u)).copied().unwrap_or(1.0);let _=unsafe{v.controller().SetZoomFactor(z)};} if self.tabs[i].url!=u{self.tabs[i].favicon.clear();self.tabs[i].favicon_uri.clear();self.tabs[i].title=if u==HOME{"Новая вкладка".into()}else{host(&u)};}self.tabs[i].url=u.clone(); self.tabs[i].used=Instant::now();
+        if u==HOME { self.tabs[i].guard.set(true);self.tabs[i].visible.set(false);self.tabs[i].low.set(false);self.tabs[i].suspend_requested.set(false);self.tabs[i].view.take(); self.tabs[i].audible=false; self.tabs[i].title="Новая вкладка".into(); }
         else if let Some(v)=&self.tabs[i].view { if let Err(e)=v.load_url(&u) { self.status=e.to_string(); } }
         else { self.tabs[i].title=u; self.wake(); }
     }
     fn discard(&mut self, all:bool) {
         let mut n=0;
         for t in &mut self.tabs {
-            if self.downloads_live.borrow().is_empty() && t.id!=self.active && !t.pinned && !t.audible && t.view.is_some() && (all || t.used.elapsed()>=SLEEP) {
-                if let Some(v)=&t.view { if let Ok(u)=v.url() { if web_url(&u) {t.url=u;} } }
-                t.view.take(); n+=1;
+            if self.downloads_live.borrow().is_empty() && !self.modal_open && self.active_download_review.is_none() && t.id!=self.active && !t.pinned && !t.audible && !t.guard.get() && !t.media_guard.get() && !protected_media_host(&t.url) && t.view.is_some() && (all || t.used.elapsed()>=crate::performance::DEEP_SLEEP) {
+                if let Some(v)=&t.view {
+                    let mut suspended=Default::default();
+                    let engine_suspended=v.webview().cast::<ICoreWebView2_3>().ok().map(|w|unsafe{w.IsSuspended(&mut suspended).is_ok()&&suspended.as_bool()}).unwrap_or(false);
+                    if !crate::performance::discard(&self.profile.memory_mode,all,false,t.guard.get(),t.used.elapsed(),engine_suspended){continue;}
+                    if let Ok(u)=v.url(){if web_url(&u){t.url=u;}}
+                }
+                t.view.take();t.guard.set(true);t.visible.set(false);t.low.set(false);t.suspend_requested.set(false);n+=1;
             }
         }
-        if n>0 { self.status=format!("Выгружено вкладок: {n}"); self.refresh(); }
+        if n>0 { self.dirty=true; self.status=format!("Выгружено вкладок: {n}"); self.refresh(); }
         else if all { self.status="Нет фоновых вкладок для выгрузки".into(); }
     }
     fn vault_path(&self)->PathBuf{self.file.with_file_name("passwords.dpapi")}
     fn import_tabs(&mut self, entries:Vec<Entry>)->(usize,usize){
         let mut seen:HashSet<String>=self.tabs.iter().map(|t|t.url.clone()).collect();let(mut added,mut skipped)=(0,0);
         for e in entries {if self.tabs.len()>=MAX_TABS||!web_url(&e.url)||!seen.insert(e.url.clone()){skipped+=1;continue}
-            let id=self.next;self.next+=1;self.tabs.push(Tab {favicon:String::new(),opener:None,id,url:e.url.clone(),title:if e.title.is_empty(){e.url}else{e.title},view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false});added+=1;
+            let id=self.next;self.next+=1;self.tabs.push(Tab {favicon_uri:String::new(),favicon:String::new(),opener:None,id,url:e.url.clone(),title:if e.title.is_empty(){e.url}else{e.title},view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false,guard:Rc::new(Cell::new(true)),media_guard:Rc::new(Cell::new(true)),visible:Cell::new(false),low:Cell::new(false),suspend_requested:Rc::new(Cell::new(false))});added+=1;
         }self.dirty=true;(added,skipped)
     }
     fn import_opera(&mut self, request:&str, manual:bool){
@@ -718,7 +848,9 @@ impl Browser {
         }
         if self.private && (c.action.starts_with("import_")||matches!(c.action.as_str(),"bookmark"|"remove_bookmark"|"fill_password"|"clear_passwords"|"vault_remove"|"vault_add"|"profile_name"|"profile_avatar"|"profile_logout"|"profile_settings"|"oauth"|"oauth_config"|"extension_install"|"extension_toggle"|"extension_remove"|"extension_refresh"|"vault_edit"|"vault_reveal"|"default_browser")||(c.action=="panel"&&c.value=="passwords")){self.status="Недоступно в инкогнито".into();self.refresh();return;}
         match c.action.as_str() {
-            "ui_modal"=>{self.modal_open=c.value=="true";self.layout();return},
+            "ui_modal"=>{self.modal_open=c.value=="true";if self.modal_open{self.leave_video_fullscreen();}self.layout();return},
+            "chrome_edit"=>{self.chrome_edit=c.value=="true";return},
+            "fullscreen"=>{if !self.modal_open&&self.active_download_review.is_none(){if self.video_fullscreen.is_some(){self.leave_video_fullscreen();}else{self.browser_fullscreen=!self.browser_fullscreen;self.set_native_fullscreen();}self.panel.clear();self.chrome_edit=false;self.layout();self.focus_page();}return},
             "download_type_decision"=>{self.decide_download_type(&c.value);return},
             "ui_overlay"=>{if let Ok(rects)=serde_json::from_str::<Vec<[i32;4]>>(&c.value){self.overlay_rects=rects.into_iter().filter(|r|r[2]>r[0]&&r[3]>r[1]&&r.iter().all(|v|(-100..=20000).contains(v))).take(8).collect();self.layout();}return},
             "extension_store"=>{let url=self.tabs[self.index()].url.clone();if let Some(id)=crate::extensions::store_page_id(&url){self.crx_request(id)}else{self.status="Открой страницу расширения в Chrome Web Store".into();self.notify();}return},
@@ -764,7 +896,7 @@ impl Browser {
             "lock_setup"=>{if !self.private&&!self.secondary{let value=Zeroizing::new(c.value);if let Ok(v)=serde_json::from_str::<[String;2]>(&value){let v=Zeroizing::new(v);self.status=match crate::lock::setup(&self.lock_path(),&v[0],&v[1]){Ok(())=>"Пароль блокировки сохранён".into(),Err(e)=>e};self.update_lock_state();}}},
             "lock_disable"=>{if !self.private&&!self.secondary{let password=Zeroizing::new(c.value);self.status=match crate::lock::disable(&self.lock_path(),password.as_str()){Ok(())=>"Блокировка отключена".into(),Err(e)=>e};self.update_lock_state();}},
             "lock_browser"=>{match crate::lock::lock(&self.lock_path()){Ok(())=>{self.status.clear();self.update_lock_state();},Err(e)=>self.status=e}},
-            "donate"=>self.add("https://www.donationalerts.com/r/ztdqe".into()),
+            "donate"=>self.add(DONATE.into()),
             "chat"=>{self.panel.clear();self.toggle_chat();},
             "chat_tab"=>{self.chat_open=false;self.add("https://chatgpt.com/".into());},
             "sidebar_toggle"=>{self.profile.sidebar_hidden=!self.profile.sidebar_hidden;self.dirty=true;},
@@ -782,7 +914,8 @@ impl Browser {
             "back" | "forward" | "reload" => { self.panel.clear(); if let Some(v)=&self.tabs[self.index()].view { let _=match c.action.as_str(){"back"=>v.go_back(),"forward"=>v.go_forward(),_=>v.reload()}; } }
             "panel" => { self.chat_open=false; if matches!(c.value.as_str(),"history"|"bookmarks"|"settings"|"passwords"|"quick"|"ads"|"downloads") { if self.panel==c.value {self.panel.clear();} else {self.panel=c.value;} } },
             "page" => self.panel.clear(), "sleep" => self.discard(true),
-            "auto" => {self.profile.auto_sleep=c.value=="true";self.dirty=true;},
+            "auto" => {self.profile.memory_mode=if c.value=="true"{"maximum"}else{"balanced"}.into();self.profile.auto_sleep=c.value=="true";self.dirty=true;},
+            "memory_mode"=>{if matches!(c.value.as_str(),"performance"|"balanced"|"maximum"){self.profile.auto_sleep=c.value=="maximum";self.profile.memory_mode=c.value;self.dirty=true;}},
             "pin" => {let id=if c.id==0{self.active}else{c.id};if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id){t.pinned=!t.pinned;self.dirty=true;}},
             "restore"=>self.restore(c.id as usize),
             "duplicate"=>{if let Some(u)=self.tabs.iter().find(|t|t.id==c.id).map(|t|t.url.clone()){self.add(u);self.dirty=true;}},
@@ -809,14 +942,14 @@ impl Browser {
             _=>{},
         }
         if matches!(c.action.as_str(),"new"|"select"|"close"|"go"|"home"|"import_tabs_folder"){self.dirty=true;}
-        self.save(); self.refresh();if !self.status.is_empty(){self.notify();}
+        self.save(); self.refresh();if matches!(c.action.as_str(),"select"|"go"|"home"|"back"|"forward"|"reload"|"page"|"close"|"restore"|"duplicate"|"donate"){self.chrome_edit=false;self.focus_page();}if !self.status.is_empty(){self.notify();}
     }
     fn loaded(&mut self,id:u64,generation:u64,url:String) {
         if !web_url(&url) {return;}
         if let Some(t)=self.tabs.iter_mut().find(|t|t.id==id && t.generation==generation && t.view.is_some()) {
             // Ignore stale callbacks from a closed/discarded view when possible.
             if let Some(v)=&t.view { if let Ok(current)=v.url() {if current!=url {return;}} }
-            let changed=t.url!=url;if changed{t.title=host(&url);t.favicon.clear();}t.url=url.clone();self.dirty=true;
+            let changed=t.url!=url;if changed{t.title=host(&url);t.favicon.clear();t.favicon_uri.clear();}t.url=url.clone();self.dirty=true;
             let title=if changed||t.title=="Новая вкладка" {url.clone()}else{t.title.clone()};
             if !self.private && !host(&url).starts_with("sso.") && self.profile.history.first().map(|e|e.url.as_str())!=Some(url.as_str()) {self.profile.history.insert(0,Entry{title,url:url.clone(),folder:String::new(),visited:now_ms(),pinned:false});self.profile.history.truncate(MAX_HISTORY);self.dirty=true;}
         }
@@ -861,6 +994,7 @@ pub fn run() -> Result<(),Box<dyn std::error::Error>> {
     let window=WindowBuilder::new().with_title("Z Browser").with_visible(false).with_decorations(false).with_theme(Some(Theme::Dark)).with_window_icon(icon).with_inner_size(LogicalSize::new(1280.0,800.0)).with_min_inner_size(LogicalSize::new(720.0,460.0)).build(&event_loop)?;
     fs::create_dir_all(&root)?; let file=root.join("profile.json");
     let mut profile: Profile = if private{Profile::default()}else{fs::read(&file).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default()};
+    if !matches!(profile.memory_mode.as_str(),"performance"|"balanced"|"maximum"){profile.memory_mode=if profile.auto_sleep{"maximum"}else{"balanced"}.into();}
     if profile.theme_revision<2{profile.site_theme="dark".into();profile.theme_revision=2;}
     if let Some((_,encoded))=profile.avatar.split_once(','){if let Ok(bytes)=STANDARD.decode(encoded){if let Ok(normalized)=crate::avatar::normalize(&bytes){profile.avatar=normalized;}}}
     profile.downloads.retain(|d|!d.path.to_ascii_lowercase().ends_with(".crx"));for d in &mut profile.downloads{if matches!(d.state.as_str(),"loading"|"paused"|"verifying"|"interrupted"){d.state="failed".into();d.detail="Предыдущий сеанс завершился без подтверждения файла.".into();}else if d.state=="complete"&&fs::metadata(&d.path).err().map(|e|e.kind()==std::io::ErrorKind::NotFound).unwrap_or(false){d.state="missing".into();d.detail="Файл перемещён или удалён.".into();}}
@@ -907,16 +1041,26 @@ pub fn run() -> Result<(),Box<dyn std::error::Error>> {
         .build_as_child(&window)?;
     // WebView2 silently ignores InPrivate on ancient versions; never open a private browsing page there.
     if private{let mut v=PWSTR::null();unsafe{shell.environment().BrowserVersionString(&mut v)?;}let version=take_pwstr(v);if version.split('.').next().and_then(|s|s.parse::<u32>().ok()).unwrap_or(0)<101{return Err("Обнови WebView2 Runtime для режима инкогнито".into());}}
+    allow_native_drop(&shell,false);
     configure_view(&shell,&profile.theme,false);
-    let mut initial=vec![Tab {favicon:String::new(),opener:None,id:1,url:HOME.into(),title:"Новая вкладка".into(),view:None,used:Instant::now(),pinned:false,generation:0,muted:false,audible:false}];
-    if !secondary&&!detached&&profile.restore_session{for e in profile.open_tabs.iter().filter(|e|web_url(&e.url)).take(MAX_TABS-1){initial.push(Tab {favicon:String::new(),opener:None,id:initial.len() as u64+1,url:e.url.clone(),title:e.title.clone(),view:None,used:Instant::now(),pinned:e.pinned,generation:0,muted:false,audible:false});}}
+    let make_tab=|id:u64,e:&SessionTab|Tab{favicon_uri:String::new(),favicon:e.restored_icon(),opener:None,id,url:e.url.clone(),title:if e.title.trim().is_empty(){if e.url==HOME{"Новая вкладка".into()}else{host(&e.url)}}else{e.title.clone()},view:None,used:Instant::now(),pinned:e.pinned,generation:0,muted:e.muted,audible:false,guard:Rc::new(Cell::new(true)),media_guard:Rc::new(Cell::new(true)),visible:Cell::new(false),low:Cell::new(false),suspend_requested:Rc::new(Cell::new(false))};
+    let home=SessionTab{title:"Новая вкладка".into(),url:HOME.into(),pinned:false,muted:false,favicon:String::new()};
+    let mut initial=Vec::new();
+    let restoring=!private&&!secondary&&!detached&&profile.restore_session;
+    if restoring {
+        // Legacy sessions stored only web tabs; an absent selection meant the home tab.
+        if profile.last_active_index.is_none(){initial.push(make_tab(1,&home));}
+        for e in profile.open_tabs.iter().filter(|e|e.url==HOME||web_url(&e.url)){if initial.len()>=MAX_TABS{break;}initial.push(make_tab(initial.len() as u64+1,e));}
+    }
+    if initial.is_empty(){initial.push(make_tab(1,&home));}
+    let restored_active=if restoring{profile.last_active_index.and_then(|i|initial.get(i)).map(|t|t.id).unwrap_or(1)}else{1};
     let next=initial.len() as u64+1;
     let ad_settings=Rc::new(RefCell::new(profile.ad.clone()));
     let ad_engine=Rc::new(RefCell::new(crate::adfilter::engine(&crate::adfilter::cached(&root))));
     let download_settings=Rc::new(RefCell::new((profile.download_dir.clone(),profile.ask_download)));
     let autostart_registered=!private&&crate::autostart::registered();
-    let mut b=Browser{autostart_registered,tabs:initial,active:1,next,shell,context,_shell_context:shell_context,extension_view:None,extensions:Rc::new(RefCell::new(Vec::new())),downloads_live:Rc::new(RefCell::new(Vec::new())),download_settings,download_dialogs:Default::default(),download_reviews:Default::default(),active_download_review:None,consent:None,profile,file,window,proxy,panel:String::new(),theme_policy,status:String::new(),focused:true,dirty:false,private,chat:None,chat_open:false,ad_settings,blocked:Rc::new(Cell::new(0)),ad_errors:false,ad_engine,ad_list_count:0,ad_updating:false,picker:None,last_private:None,translated:HashSet::new(),last_restore:None,secondary,oauth_busy:false,locked,lock_enabled,last_unlock:None,download_notice:None,overlay_rects:Vec::new(),zoom_notice:None,pending_transfer:None,installing:false,exit_after_transfer:false,modal_open:false};
-    if let Some(url)=external{if !b.locked{b.navigate(&url);}else if !private&&web_url(&url){let _=crate::external_links::queue(b.root(),&url);}}
+    let mut b=Browser{autostart_registered,tabs:initial,active:restored_active,next,shell,context,_shell_context:shell_context,extension_view:None,extensions:Rc::new(RefCell::new(Vec::new())),downloads_live:Rc::new(RefCell::new(Vec::new())),download_settings,download_dialogs:Default::default(),download_reviews:Default::default(),active_download_review:None,consent:None,profile,file,window,proxy,panel:String::new(),theme_policy,status:String::new(),focused:true,dirty:false,private,chat:None,chat_open:false,ad_settings,blocked:Rc::new(Cell::new(0)),ad_errors:false,ad_engine,ad_list_count:0,ad_updating:false,picker:None,last_private:None,translated:HashSet::new(),last_restore:None,secondary,oauth_busy:false,locked,lock_enabled,last_unlock:None,download_notice:None,overlay_rects:Vec::new(),zoom_notice:None,pending_transfer:None,installing:false,exit_after_transfer:false,modal_open:false,chrome_edit:false,browser_fullscreen:false,video_fullscreen:None,suppress_video_fullscreen:None,shell_hidden:Cell::new(false)};
+    if let Some(url)=external{if !b.locked{if b.tabs[b.index()].url==HOME||url==HOME{b.navigate(&url);}else{b.add(url.clone());}}else if !private&&web_url(&url){let _=crate::external_links::queue(b.root(),&url);}}else if !b.locked{b.wake();}
     b.update_filters();
     if !private&&!secondary{std::thread::spawn(default_browser::repair_if_registered);}
     b.dirty=!private&&!secondary;b.save();b.refresh();
@@ -926,6 +1070,7 @@ pub fn run() -> Result<(),Box<dyn std::error::Error>> {
     #[link(name="user32")]extern "system"{fn GetAsyncKeyState(key:i32)->i16;}
     let mut chord=false;let mut restore_chord=false;let mut downloads_chord=false;let mut click_was=false;let mut esc_was=false;
     let mut last_tick=Instant::now();let mut last_system_dark=theme_is_dark(&b.profile.theme);
+    let mut foreground_was=false;let mut last_fullscreen=Instant::now();let mut last_memory=Instant::now();
     let mut last_audio=Instant::now();let mut last_cosmetic=Instant::now();let mut last_filter_update=Instant::now();
     let mut last_zoom=Instant::now();
     let mut last_lock_check=Instant::now();
@@ -938,8 +1083,10 @@ pub fn run() -> Result<(),Box<dyn std::error::Error>> {
                 WindowEvent::CloseRequested=>{b.cancel_download_type_reviews();b.dirty=true;b.save();*flow=ControlFlow::Exit;},
                 WindowEvent::Resized(_)|WindowEvent::ScaleFactorChanged{..}=>b.layout(),
                 WindowEvent::Moved(_)=>b.notify_webview_positions(),
-                WindowEvent::Focused(f)=>{b.focused=f;b.memory();}, _=>{}
+                WindowEvent::Focused(_)=>{}, _=>{}
             },
+            Event::UserEvent(Msg::PageFocus(id,generation))=>{if b.active==id&&b.tabs.iter().any(|t|t.id==id&&t.generation==generation&&t.view.is_some())&&b.page_owns_focus(){b.chrome_edit=false;}},
+            Event::UserEvent(Msg::FullscreenChanged(id,generation))=>{if b.active==id&&b.tabs.iter().any(|t|t.id==id&&t.generation==generation&&t.view.is_some()){b.poll_fullscreen();}},
             Event::UserEvent(Msg::Ui(s))=>{if let Ok(c)=serde_json::from_str::<Command>(&s){if c.action=="window_close" {b.cancel_download_type_reviews();b.dirty=true;b.save();*flow=ControlFlow::Exit;}else{b.command(c);}}},
             Event::UserEvent(Msg::ExtensionChanged(msg))=>{b.status=msg;b.refresh_extensions();b.sync();b.notify();},
             Event::UserEvent(Msg::CrxRequest(id))=>b.crx_request(id),
@@ -949,10 +1096,11 @@ pub fn run() -> Result<(),Box<dyn std::error::Error>> {
             Event::UserEvent(Msg::DownloadDialog)=>{let task=b.download_dialogs.borrow_mut().pop_front();if let Some(task)=task{task(&b.window);}},
             Event::UserEvent(Msg::DownloadStarted(id))=>{if b.panel!="downloads"&&!b.locked{b.show_download_notice(id);}else{b.refresh();}},
             Event::UserEvent(Msg::OAuth(result))=>{b.oauth_busy=false;match result{Ok((name,avatar,provider,email))=>{b.profile.google_email=email;b.profile.display_name=name;b.profile.avatar=avatar;b.profile.provider=provider;b.dirty=true;},Err(e)=>b.status=e}b.save();b.sync();},
-            Event::UserEvent(Msg::Popup(u,background))=>{if b.locked{return}if background{b.add_background(u);}else{b.add(u);}b.dirty=true;b.save();b.refresh();},
+            Event::UserEvent(Msg::Popup(u,background))=>{if b.locked{return}if background{b.add_background(u);}else{b.add(u);}b.dirty=true;b.save();b.refresh();if !background{b.focus_page();}},
             Event::UserEvent(Msg::Link(id,generation,u,background,request))=>b.open_link(id,generation,u,background,request),
             Event::UserEvent(Msg::Loaded(id,generation,u))=>b.loaded(id,generation,u),
             Event::UserEvent(Msg::Language(id,generation,url,lang))=>b.auto_translate(id,generation,url,lang),
+            Event::UserEvent(Msg::Favicon(id,generation,url,uri,icon))=>b.accept_favicon(id,generation,url,uri,icon),
             Event::UserEvent(Msg::Title(id,generation,_title))=>{if b.tabs.iter().any(|t|t.id==id&&t.generation==generation&&t.view.is_some()){b.poll_metadata();}},
             Event::UserEvent(Msg::FiltersReady(bytes,count))=>{if !bytes.is_empty(){let mut engine=crate::adfilter::engine("");if engine.deserialize(&bytes).is_ok(){*b.ad_engine.borrow_mut()=engine;}}b.ad_list_count=count;b.ad_updating=false;let ids:Vec<_>=b.tabs.iter().filter(|t|t.view.is_some()).map(|t|t.id).collect();for id in ids{b.request_cosmetic(id);}b.sync();},
             Event::UserEvent(Msg::Cosmetic(id,generation,url,classes,ids))=>b.apply_cosmetic(id,generation,&url,classes,ids),
@@ -972,14 +1120,21 @@ pub fn run() -> Result<(),Box<dyn std::error::Error>> {
             #[link(name="user32")]extern "system"{fn SetForegroundWindow(hwnd:isize)->i32;fn GetAncestor(hwnd:isize,flags:u32)->isize;}
             unsafe{SetForegroundWindow(GetAncestor(b.shell.hwnd().0 as isize,2));}
         }
-        if !matches!(*flow,ControlFlow::Exit){b.poll_download_type_review();}
+        if !matches!(*flow,ControlFlow::Exit){
+            let fg=b.is_foreground();b.focused=fg;
+            if fg&&b.page_owns_focus(){b.chrome_edit=false;}
+            if fg&&!foreground_was{b.focus_page();}foreground_was=fg;
+            if last_fullscreen.elapsed()>=Duration::from_secs(1){last_fullscreen=Instant::now();b.poll_fullscreen();}
+            b.poll_download_type_review();
+        }
         if last_audio.elapsed()>=Duration::from_millis(750){last_audio=Instant::now();b.poll_audio();b.poll_metadata();b.poll_downloads();b.poll_vault_consent();b.update_notice();}
+        if last_memory.elapsed()>=Duration::from_secs(5){last_memory=Instant::now();b.memory();}
         if last_cosmetic.elapsed()>=Duration::from_secs(3){last_cosmetic=Instant::now();if b.focused&&!b.locked{b.request_cosmetic(b.active);}}
         if last_filter_update.elapsed()>=Duration::from_secs(3600){last_filter_update=Instant::now();b.update_filters();}
         if b.focused&&!b.locked&&last_zoom.elapsed()>=Duration::from_millis(150){last_zoom=Instant::now();b.poll_zoom();}
-        if last_tick.elapsed()>=Duration::from_secs(15){last_tick=Instant::now();if b.profile.auto_sleep{b.discard(false);}let dark=theme_is_dark(&b.profile.theme);if b.profile.theme=="system"&&dark!=last_system_dark{b.apply_theme();b.sync();}last_system_dark=dark;}
+        if last_tick.elapsed()>=Duration::from_secs(15){last_tick=Instant::now();if b.profile.memory_mode=="maximum"{b.discard(false);}let dark=theme_is_dark(&b.profile.theme);if b.profile.theme=="system"&&dark!=last_system_dark{b.apply_theme();b.sync();}last_system_dark=dark;}
         let down=|k|unsafe{GetAsyncKeyState(k)<0};let foreground=!b.locked&&!b.modal_open&&b.is_foreground();let pressed=foreground&&down(0x11)&&down(0x10)&&down(0x4e);if pressed&&!chord{b.launch_private();b.sync();}chord=pressed;let restore_pressed=foreground&&down(0x11)&&down(0x10)&&down(0x54);if restore_pressed&&!restore_chord{b.restore(0);b.save();b.refresh();}restore_chord=restore_pressed;let jp=foreground&&down(0x11)&&down(0x4a);if jp&&!downloads_chord&&b.panel!="downloads"{b.panel="downloads".into();b.refresh();}downloads_chord=jp;
-        let esc=foreground&&down(0x1b);if esc&&!esc_was&&!b.modal_open&&!b.panel.is_empty(){b.panel.clear();b.refresh();}esc_was=esc;
+        let esc=foreground&&down(0x1b);if esc&&!esc_was&&!b.modal_open{if b.video_fullscreen.is_some(){b.leave_video_fullscreen();b.layout();b.focus_page();}else if b.browser_fullscreen{b.browser_fullscreen=false;b.set_native_fullscreen();b.layout();b.focus_page();}else if !b.panel.is_empty(){b.panel.clear();b.refresh();b.focus_page();}}esc_was=esc;
         let click=foreground&&down(1);if click&&!click_was&&b.drawer(){#[repr(C)]struct Pt{x:i32,y:i32}#[link(name="user32")]extern "system"{fn GetCursorPos(p:*mut Pt)->i32;fn ScreenToClient(h:isize,p:*mut Pt)->i32;fn GetAncestor(h:isize,f:u32)->isize;}let mut p=Pt{x:0,y:0};unsafe{if GetCursorPos(&mut p)!=0&&ScreenToClient(GetAncestor(b.shell.hwnd().0 as isize,2),&mut p)!=0{let scale=b.window.scale_factor();let edge=(if b.profile.sidebar_hidden{DRAWER}else{SIDE+DRAWER})*scale;if p.x as f64>edge&&p.y as f64>TOP*scale{b.panel.clear();b.refresh();}}}}click_was=click;
         if !matches!(*flow,ControlFlow::Exit){*flow=ControlFlow::WaitUntil(Instant::now()+Duration::from_millis(if b.focused||splash.is_some(){35}else{250}));}
     })

@@ -1,4 +1,4 @@
-Z Browser 0.3.11 Beta | by ztdqe
+Z Browser 0.3.12 Beta | by ztdqe
 
 1. Распакуйте весь архив в постоянную папку, например Documents\ZBrowser.
 2. Запустите Z Browser.exe (без BUILD.bat и командной строки). Требуется Windows x64 и актуальный Microsoft Edge WebView2 Runtime.

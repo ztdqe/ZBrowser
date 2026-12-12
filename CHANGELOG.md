@@ -1,3 +1,21 @@
+# 0.3.12 Beta
+
+### Revision 2: video and memory
+
+- Native Picture-in-Picture button over compatible HTML5 videos and Alt+Shift+P while the page is focused. No duplicate WebView. Embedded frame, site policy and runtime restrictions apply.
+- Separate soft memory targets for background stateful pages (30s Balanced, 15s Maximum) from actual suspension. Playing media, PiP, known realtime sites, pinned tabs and downloads remain exempt. Resume the normal target before showing a tab. Skip periodic favicon/title polling while the soft target is applied.
+- Ordinary navigation clicks no longer permanently protect a document; editing and interactive controls still do.
+- Retain the local Windows builder lockfile fix.
+
+- Native file drops into web pages; existing download drag-out remains available.
+- Fullscreen video uses the current monitor and hides browser chrome; F11 has a separate browser fullscreen state.
+- Restore page keyboard focus after returning to the window or switching tabs, without stealing focus from address entry. Media keys depend on the site and WebView2 runtime.
+- Restore the exact tab order, titles, locally cached favicons, pinned and muted states, and selected tab. Only the selected site loads at startup; other restored tabs load on demand. Icons are captured from WebView2 and cached after a site loads once.
+- Three memory modes: Performance, Balanced (default), Maximum. Eligible idle tabs may use a lower memory target and suspend after 10 minutes in Balanced or 2 minutes in Maximum; only Maximum automatically discards eligible suspended tabs after 15 minutes. Pinned, audible, downloading and conservatively detected interactive/media pages are protected from discarding. Detection is heuristic; pin important tabs.
+- Reuse an existing site profile for extension operations when available; the isolated browser UI remains intact.
+- CloudTips support link in the browser, README and GitHub Funding.
+
+
 # 0.3.11 Beta
 
 - Release candidate (revision 7): remove all explicit calls opening the WebView2 download panel; show an in-shell per-file type confirmation for HTTPS EXE/MSI/MSIX on runtimes supporting ICoreWebView2_26. Cancel abandoned confirmations; refresh pending state without opening native UI. Other native security warnings may remain. SmartScreen is not disabled.

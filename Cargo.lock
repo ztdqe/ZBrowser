@@ -3411,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "z-browser"
-version = "0.3.11"
+version = "0.3.12"
 dependencies = [
  "adblock",
  "base64 0.22.1",

@@ -34,8 +34,16 @@ jobs:
           }
           cargo metadata --locked --format-version 1 --filter-platform x86_64-pc-windows-msvc > $null
           if ($LASTEXITCODE -ne 0) { throw 'Cargo.lock is stale. Run cargo generate-lockfile locally and commit the updated file.' }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Check source package
         run: python scripts/check_source.py
+      - name: Test tab memory guard
+        run: node scripts/test_memory_guard.js
       - name: Windows unit tests
         run: cargo test --locked --target x86_64-pc-windows-msvc
       - name: Build release executable

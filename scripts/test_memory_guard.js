@@ -1,0 +1,15 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const handlers={},messages=[];let media=[],risky=false;
+const document={readyState:'complete',documentElement:{},querySelector:()=>risky?{}:null,querySelectorAll:()=>media,pictureInPictureElement:null,addEventListener:(name,fn)=>{(handlers[name]??=[]).push(fn)}};
+const window={ipc:{postMessage:s=>messages.push(JSON.parse(s))},addEventListener(){}};window.top=window;
+const ctx={window,document,location:{protocol:'https:',href:'https://example.test/'},navigator:{},MutationObserver:class{observe(){}disconnect(){}},setTimeout:f=>{f();return 1},clearTimeout(){}};
+vm.runInNewContext(fs.readFileSync(require('node:path').join(__dirname,'../assets/memory-guard.js'),'utf8'),ctx);
+const values=mode=>messages.filter(x=>x[0]===mode).map(x=>x[2]);
+const emit=(name,target={closest:()=>null})=>(handlers[name]||[]).forEach(f=>f({isTrusted:true,target}));
+assert.deepEqual(values('z_memory_guard'),[false]);assert.deepEqual(values('z_media_guard'),[false]);
+emit('pointerdown');assert.deepEqual(values('z_memory_guard'),[false]);
+emit('input');assert.deepEqual(values('z_memory_guard'),[false,true]);
+media=[{paused:false,ended:false}];emit('play');assert.deepEqual(values('z_media_guard'),[false,true]);
+media[0].paused=true;document.pictureInPictureElement=media[0];emit('pause');assert.deepEqual(values('z_media_guard'),[false,true]);
+document.pictureInPictureElement=null;emit('leavepictureinpicture');assert.deepEqual(values('z_media_guard'),[false,true,false]);
+console.log('Memory guard tests passed (ordinary click, edit, playing media, paused PiP, PiP exit).');

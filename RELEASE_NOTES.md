@@ -1,30 +1,32 @@
-# Z Browser 0.3.11 Beta
+# Z Browser 0.3.12 Beta
 
-### What's new
-- External Windows links open in the running browser's active window, or start the browser with the requested URL.
-- Improved website icons and page titles in tabs; compact tab widths for large sessions.
-- Double-click completed downloads to open them; drag files to other apps (copy only).
-- Updated ad and tracker blocking: adblock-rust, EasyList, EasyPrivacy and RU AdList.
-- Cosmetic CSS filtering and a manual element picker.
+Обновление минималистичного браузера на Rust и WebView2. В центре внимания — управление памятью, видео и стабильность интерфейса.
 
-- Stable downloads panel: no scroll jumps during progress updates.
-- Save location picker enabled by default; can be disabled in Settings.
-- No premature download timeout during file finalization; runtime security UI remains available.
-- External application callbacks (e.g. GitHub Desktop sign-in) use WebView2’s native confirmation.
+## Что нового
 
+- **Картинка в картинке:** плавающее окно поддерживаемого HTML5-видео, кнопка при наведении и `Alt+Shift+P` при фокусе на странице.
+- **Память:** три режима, мягкое снижение целевой памяти фоновых веб-приложений, усыпление и опциональная глубокая выгрузка подходящих вкладок. Активные медиа, PiP, загрузки и закреплённые вкладки защищены; распознавание форм и звонков эвристическое.
+- **Быстрый запуск:** восстановление порядка, названий, сохранённых иконок, закрепления, звука и выбранной вкладки. Остальные сайты загружаются при выборе.
+- **Перетаскивание файлов:** нативный Drag & Drop из проводника на сайты и сохранение копирования файлов из менеджера загрузок.
+- **Видео и клавиатура:** полноэкранный режим на текущем мониторе, восстановление интерфейса и фокуса после выхода или Alt+Tab. Поддержка медиаклавиш зависит от сайта и WebView2.
+- Повторное использование существующего профиля WebView2 при работе с расширениями, когда это возможно.
+- CloudTips вместо DonationAlerts; кнопка Sponsor через GitHub Funding.
+- Исправлен локальный сборщик при смене версии и обновлении Cargo.lock.
 
-- Z's own download panel and progress notifications: no explicit opening of the WebView2 download panel. Per-file confirmation for EXE/MSI/MSIX from HTTPS pages on supporting runtimes. Older runtimes and other safety checks may still show native warnings.
-- Security status distinguishes pending verification, blocks, failed checks and missing files. Completed installers have an Install button; unconfirmed files cannot be opened or dragged. Recoverable transfers can resume when the runtime permits it.
-- SmartScreen and Windows antivirus are not disabled; each file-type confirmation is scoped to one save.
+## Оперативная память
 
-### Build fixes
-- Updated the adblock-rust API call for version 0.13.6.
-- Corrected the Windows Shell ILClone import for native file dragging.
-- Windows x64 packaging supports old ZIP timestamps; release builds use the committed dependency lockfile.
+По наблюдению автора, при обычном использовании потребление составляет около **600 МБ**. Это не гарантия и не предел: тяжёлые веб-приложения и многочисленные вкладки требуют больше памяти. Цель — экономия ресурсов; кратное преимущество над другими браузерами не подтверждено единым сравнительным тестом.
 
-### Installation
-Download `ZBrowser-0.3.11-windows-x64.zip`, extract it and launch `Z Browser.exe`. Requires Windows x64 and Microsoft Edge WebView2 Runtime. SHA256SUMS.txt is provided for integrity verification.
+## Установка
 
-This is a beta release. Ad blocking does not cover every advertisement; scriptlets and procedural cosmetic filters are not supported. Some extensions and native drag targets may be incompatible. The executable is unsigned; Google sign-in requires local OAuth configuration. Back up your browser profile before upgrading.
+1. Скачайте `ZBrowser-0.3.12-windows-x64.zip` из Assets этого релиза (не Source code).
+2. Сверьте SHA-256 с файлом `SHA256SUMS.txt` и распакуйте весь архив.
+3. Запустите `Z Browser.exe`. Нужны Windows 10/11 x64 и актуальный [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). Rust и Visual Studio не нужны.
 
-**Developed by ztdqe.**
+Перед обновлением закройте браузер и сохраните копию `%LOCALAPPDATA%\ZBrowser`. Замените файлы программы, не удаляя профиль.
+
+Это бета-версия. EXE не подписан, не отключайте SmartScreen. PiP и расширения зависят от совместимости сайта и Runtime; Google-вход экспериментальный и может потребовать собственную настройку OAuth. Важные вкладки лучше закреплять.
+
+[Поддержать проект на CloudTips](https://pay.cloudtips.ru/p/2ae9578e)
+
+Разработчик: **ztdqe**.

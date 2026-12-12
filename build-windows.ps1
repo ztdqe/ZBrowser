@@ -42,7 +42,7 @@ try {
     if (-not (Test-Path 'Cargo.lock')) {
         Run-Checked $cargo.Source @('+stable-x86_64-pc-windows-msvc','generate-lockfile')
     }
-    $cmd = 'call "' + $devcmd + '" -arch=x64 -host_arch=x64 && "' + $cargo.Source + '" +stable-x86_64-pc-windows-msvc build --locked --release --target x86_64-pc-windows-msvc'
+    $cmd = 'call "' + $devcmd + '" -arch=x64 -host_arch=x64 && "' + $cargo.Source + '" +stable-x86_64-pc-windows-msvc build --release --target x86_64-pc-windows-msvc'
     & cmd.exe /d /c $cmd
     if ($LASTEXITCODE -ne 0) { throw "Cargo build failed: exit code $LASTEXITCODE" }
     New-Item -ItemType Directory -Force -Path 'dist' | Out-Null

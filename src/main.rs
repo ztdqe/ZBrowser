@@ -1,6 +1,7 @@
 #![recursion_limit = "512"]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod performance;
 #[cfg(windows)]
 mod browser;
 #[cfg(windows)]
@@ -42,4 +43,4 @@ fn main() {
     }
 }
 #[cfg(not(windows))]
-fn main() { eprintln!("Z Browser 0.3.11 is intended for Windows x64."); }
+fn main() { eprintln!("Z Browser 0.3.12 is intended for Windows x64."); }
