@@ -1041,7 +1041,9 @@ pub fn run() -> Result<(),Box<dyn std::error::Error>> {
         .build_as_child(&window)?;
     // WebView2 silently ignores InPrivate on ancient versions; never open a private browsing page there.
     if private{let mut v=PWSTR::null();unsafe{shell.environment().BrowserVersionString(&mut v)?;}let version=take_pwstr(v);if version.split('.').next().and_then(|s|s.parse::<u32>().ok()).unwrap_or(0)<101{return Err("Обнови WebView2 Runtime для режима инкогнито".into());}}
-    allow_native_drop(&shell,false);
+    // HTML drag/drop in the chrome (tabs, shortcuts) needs the native drop target.
+    // shell.html rejects external files; the independent page views still accept them.
+    allow_native_drop(&shell,true);
     configure_view(&shell,&profile.theme,false);
     let make_tab=|id:u64,e:&SessionTab|Tab{favicon_uri:String::new(),favicon:e.restored_icon(),opener:None,id,url:e.url.clone(),title:if e.title.trim().is_empty(){if e.url==HOME{"Новая вкладка".into()}else{host(&e.url)}}else{e.title.clone()},view:None,used:Instant::now(),pinned:e.pinned,generation:0,muted:e.muted,audible:false,guard:Rc::new(Cell::new(true)),media_guard:Rc::new(Cell::new(true)),visible:Cell::new(false),low:Cell::new(false),suspend_requested:Rc::new(Cell::new(false))};
     let home=SessionTab{title:"Новая вкладка".into(),url:HOME.into(),pinned:false,muted:false,favicon:String::new()};

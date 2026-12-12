@@ -1,5 +1,9 @@
 # 0.3.12 Beta
 
+### Pre-release tab drag fix
+
+- Restore native drag/drop for the browser chrome so tabs and shortcuts can be reordered; reject external files in the chrome without disabling file drops into sites.
+
 ### Revision 2: video and memory
 
 - Native Picture-in-Picture button over compatible HTML5 videos and Alt+Shift+P while the page is focused. No duplicate WebView. Embedded frame, site policy and runtime restrictions apply.
